@@ -1,0 +1,290 @@
+// Claude integration: a collection assistant with tools over the local inventory,
+// plus photo analysis (damage assessment, color/ID hints).
+import Anthropic from '@anthropic-ai/sdk';
+import crypto from 'node:crypto';
+import { db, hydrate, getSetting, logActivity } from './db.js';
+import { suggestLocation, applyPlacement, unitPath, STRATEGIES, activeStrategy } from './organizer.js';
+import { lookupValue } from './integrations.js';
+
+const DEFAULT_MODEL = 'claude-opus-5-5';
+const conversations = new Map(); // id -> Anthropic.Beta.BetaMessageParam[]
+
+function client() {
+  const apiKey = getSetting('anthropic_key') || process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    const e = new Error('Claude: no Anthropic API key set. Add one in Settings (console.anthropic.com).');
+    e.status = 400; throw e;
+  }
+  return new Anthropic({ apiKey });
+}
+
+const model = () => getSetting('claude_model', DEFAULT_MODEL);
+const effort = () => getSetting('claude_effort', 'medium');
+
+// Server-side refusal fallback (beta) so a declined request is retried on a fallback model.
+const BASE = () => ({
+  model: model(),
+  betas: ['server-side-fallback-2026-07-01'],
+  fallbacks: 'default',
+  output_config: { effort: effort() },
+});
+
+const SYSTEM = `You are the assistant inside BrickVault, a desktop app for managing a LEGO collection: parts, sets and minifigs, their values, condition (including damage), and exactly where each thing is physically stored (cabinets, drawers, bins, boxes).
+
+Use the tools to look things up instead of guessing — the inventory, storage map and organization rules live in the app's database. When someone asks where something is or where to put something, answer with the full storage path (e.g. "Cabinet A › Drawer 3"). When you change data (tagging damage, moving items), say exactly what you changed.
+
+Be concise and practical. Prices are estimates from BrickEconomy / BrickLink price guide data; say so when it matters. If a question needs data the app doesn't have (e.g. no price key configured), say what's missing and where to add it (Settings).`;
+
+const TOOLS = [
+  {
+    name: 'search_inventory',
+    description: 'Search the user\'s collection. Matches part/set numbers, names, colors, categories, themes and tags. Returns up to 50 items with quantity, condition, damage and storage location.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Free text, e.g. "red 2x4 plate", "3023", "Star Wars"' },
+        kind: { type: 'string', enum: ['part', 'set', 'minifig', 'other', 'any'] },
+        damaged_only: { type: 'boolean' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'get_storage_map',
+    description: 'List every storage unit (cabinet/drawer/bin/box…) with its path, what it is labeled for, pinned rules, capacity and how full it is.',
+    input_schema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'where_should_this_go',
+    description: 'Ask the organization engine where a (possibly new) item should be stored under the active organization style. Does not change anything.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['part', 'set', 'minifig', 'other'] },
+        item_no: { type: 'string' },
+        name: { type: 'string' },
+        color_name: { type: 'string' },
+        category: { type: 'string' },
+        theme: { type: 'string' },
+        qty: { type: 'integer' },
+        damaged: { type: 'boolean' },
+      },
+      required: ['kind', 'item_no'],
+    },
+  },
+  {
+    name: 'collection_summary',
+    description: 'Totals for the collection: number of lots and pieces, value, cost basis, gain, breakdown by kind, top-value items, damaged count, active organization style.',
+    input_schema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'tag_damage',
+    description: 'Mark an inventory item as damaged (or clear damage). Optionally re-route it to the damaged bin.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        item_id: { type: 'integer' },
+        damaged: { type: 'boolean' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'e.g. scratched, cracked, bite marks, discolored, faded print, stress marks, missing parts, box damage' },
+        severity: { type: 'string', enum: ['minor', 'moderate', 'severe'] },
+        notes: { type: 'string' },
+        move_to_damaged_bin: { type: 'boolean' },
+      },
+      required: ['item_id', 'damaged'],
+    },
+  },
+  {
+    name: 'move_item',
+    description: 'Move an inventory item to a storage unit (by id), or to wherever the organization engine suggests if storage_id is omitted.',
+    input_schema: {
+      type: 'object',
+      properties: { item_id: { type: 'integer' }, storage_id: { type: 'integer' } },
+      required: ['item_id'],
+    },
+  },
+  {
+    name: 'lookup_value',
+    description: 'Fetch the current market value (new and used) of a set, minifig or part from BrickEconomy / BrickLink.',
+    input_schema: {
+      type: 'object',
+      properties: { kind: { type: 'string', enum: ['part', 'set', 'minifig'] }, item_no: { type: 'string' }, color_id: { type: 'integer' } },
+      required: ['kind', 'item_no'],
+    },
+  },
+];
+
+function itemBrief(i) {
+  return {
+    id: i.id, kind: i.kind, item_no: i.item_no, name: i.name, color: i.color_name, category: i.category, theme: i.theme,
+    qty: i.qty, condition: i.condition, damaged: i.damaged, damage_tags: i.damage_tags, damage_severity: i.damage_severity,
+    location: i.storage_id ? unitPath(i.storage_id) : 'Unsorted', unit_value: i.current_value, from_set: i.from_set,
+  };
+}
+
+export function collectionSummary() {
+  const t = db.get(`SELECT COUNT(*) lots, COALESCE(SUM(qty),0) pieces, COALESCE(SUM(qty*current_value),0) value,
+    COALESCE(SUM(qty*purchase_price),0) cost, SUM(damaged) damaged FROM items`);
+  const byKind = db.all('SELECT kind, COUNT(*) lots, SUM(qty) qty, COALESCE(SUM(qty*current_value),0) value FROM items GROUP BY kind');
+  const top = db.all('SELECT * FROM items WHERE current_value IS NOT NULL ORDER BY qty*current_value DESC LIMIT 10').map(hydrate).map(itemBrief);
+  const unsorted = db.get('SELECT COUNT(*) n FROM items WHERE storage_id IS NULL').n;
+  return { ...t, gain: t.value - t.cost, by_kind: byKind, top_items: top, unsorted, organization_style: STRATEGIES[activeStrategy()].label, currency: getSetting('currency', 'USD') };
+}
+
+async function runTool(name, input) {
+  switch (name) {
+    case 'search_inventory': {
+      const q = `%${(input.query || '').trim()}%`;
+      const rows = db.all(`SELECT * FROM items WHERE (item_no LIKE ? OR name LIKE ? OR color_name LIKE ? OR category LIKE ? OR theme LIKE ? OR tags LIKE ? OR (color_name || ' ' || name) LIKE ?)
+        ${input.kind && input.kind !== 'any' ? 'AND kind = ?' : ''} ${input.damaged_only ? 'AND damaged = 1' : ''} ORDER BY name LIMIT 50`,
+      ...[q, q, q, q, q, q, q], ...(input.kind && input.kind !== 'any' ? [input.kind] : []));
+      return { count: rows.length, items: rows.map(hydrate).map(itemBrief) };
+    }
+    case 'get_storage_map': {
+      const units = db.all(`SELECT u.*, (SELECT COUNT(*) FROM items i WHERE i.storage_id=u.id) lots,
+        (SELECT COALESCE(SUM(qty),0) FROM items i WHERE i.storage_id=u.id) pieces FROM storage_units u ORDER BY sort_order, id`).map(hydrate);
+      return units.map((u) => ({ id: u.id, path: unitPath(u.id), type: u.type, label: u.slot_key, pinned_rule: u.rule, capacity: u.capacity || 'unlimited', pieces: u.pieces, lots: u.lots, damaged_bin: u.is_damaged_bin, accepts: u.accepts }));
+    }
+    case 'where_should_this_go': {
+      const s = suggestLocation({ qty: 1, ...input });
+      return { location: s.path, storage_id: s.unit?.id ?? null, label: s.key, reason: s.reason, alternatives: s.alternatives };
+    }
+    case 'collection_summary':
+      return collectionSummary();
+    case 'tag_damage': {
+      const item = hydrate(db.get('SELECT * FROM items WHERE id = ?', input.item_id));
+      if (!item) return { error: `No item with id ${input.item_id}` };
+      db.run("UPDATE items SET damaged=?, damage_tags=?, damage_severity=?, damage_notes=COALESCE(?, damage_notes), updated_at=datetime('now') WHERE id=?",
+        input.damaged ? 1 : 0, JSON.stringify(input.damaged ? (input.tags || item.damage_tags || []) : []),
+        input.damaged ? (input.severity || item.damage_severity || 'moderate') : null, input.notes ?? null, item.id);
+      logActivity('damage', `${item.item_no} ${item.name}: ${input.damaged ? 'tagged damaged' : 'damage cleared'} (via Claude)`);
+      let movedTo = null;
+      if (input.move_to_damaged_bin && input.damaged) {
+        const s = suggestLocation({ ...item, damaged: true }, { excludeItemId: item.id });
+        if (s.action === 'damaged') { applyPlacement(item.id, s); movedTo = s.path; }
+      }
+      return { ok: true, item_id: item.id, damaged: input.damaged, moved_to: movedTo };
+    }
+    case 'move_item': {
+      const item = hydrate(db.get('SELECT * FROM items WHERE id = ?', input.item_id));
+      if (!item) return { error: `No item with id ${input.item_id}` };
+      if (input.storage_id) {
+        if (!db.get('SELECT id FROM storage_units WHERE id = ?', input.storage_id)) return { error: 'No such storage unit' };
+        db.run("UPDATE items SET storage_id=?, updated_at=datetime('now') WHERE id=?", input.storage_id, item.id);
+        logActivity('move', `${item.item_no} → ${unitPath(input.storage_id)} (via Claude)`);
+        return { ok: true, location: unitPath(input.storage_id) };
+      }
+      const s = suggestLocation(item, { excludeItemId: item.id });
+      if (!s.unit) return { error: s.reason };
+      applyPlacement(item.id, s);
+      logActivity('move', `${item.item_no} → ${s.path} (via Claude)`);
+      return { ok: true, location: s.path, reason: s.reason };
+    }
+    case 'lookup_value':
+      return lookupValue(input).then((v) => ({ value_new: v.value_new, value_used: v.value_used, source: v.source, currency: getSetting('currency', 'USD') }));
+    default:
+      return { error: `Unknown tool ${name}` };
+  }
+}
+
+const MUTATING = new Set(['tag_damage', 'move_item']);
+
+export async function chat(conversationId, userText) {
+  const c = client();
+  const id = conversationId && conversations.has(conversationId) ? conversationId : crypto.randomUUID();
+  const messages = conversations.get(id) || [];
+  messages.push({ role: 'user', content: userText });
+  const actions = [];
+
+  for (let turn = 0; turn < 12; turn++) {
+    let response;
+    try {
+      response = await c.beta.messages.create({
+        ...BASE(),
+        max_tokens: 16000,
+        cache_control: { type: 'ephemeral' },
+        system: SYSTEM,
+        tools: TOOLS,
+        messages,
+      });
+    } catch (e) {
+      messages.pop(); // keep history valid for a retry
+      throw friendlyError(e);
+    }
+    messages.push({ role: 'assistant', content: response.content });
+
+    if (response.stop_reason === 'refusal') {
+      conversations.set(id, messages);
+      return { conversation_id: id, text: 'Claude declined to answer that one.', actions };
+    }
+    if (response.stop_reason === 'pause_turn') continue;
+    const toolUses = response.content.filter((b) => b.type === 'tool_use');
+    if (response.stop_reason !== 'tool_use' || toolUses.length === 0) {
+      conversations.set(id, messages);
+      const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+      return { conversation_id: id, text: text || '(no answer)', actions };
+    }
+    const results = await Promise.all(toolUses.map(async (tu) => {
+      try {
+        const out = await runTool(tu.name, tu.input || {});
+        if (MUTATING.has(tu.name)) actions.push({ tool: tu.name, input: tu.input, result: out });
+        return { type: 'tool_result', tool_use_id: tu.id, content: JSON.stringify(out) };
+      } catch (e) {
+        return { type: 'tool_result', tool_use_id: tu.id, content: String(e.message || e), is_error: true };
+      }
+    }));
+    messages.push({ role: 'user', content: results });
+  }
+  conversations.set(id, messages);
+  return { conversation_id: id, text: 'Stopped after too many steps — try a narrower question.', actions };
+}
+
+export function resetChat(id) { conversations.delete(id); }
+
+const PHOTO_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    kind_guess: { type: 'string', enum: ['part', 'set', 'minifig', 'other', 'unknown'] },
+    identification: { type: 'string', description: 'Best guess of what this is, e.g. "Plate 2 x 4 (3020)"' },
+    item_no_guess: { type: 'string' },
+    color_name: { type: 'string', description: 'BrickLink color name, e.g. "Light Bluish Gray"' },
+    damaged: { type: 'boolean' },
+    severity: { type: 'string', enum: ['none', 'minor', 'moderate', 'severe'] },
+    damage_tags: { type: 'array', items: { type: 'string' } },
+    damage_notes: { type: 'string' },
+    condition_guess: { type: 'string', enum: ['new', 'used', 'unknown'] },
+    confidence: { type: 'string', enum: ['low', 'medium', 'high'] },
+  },
+  required: ['kind_guess', 'identification', 'item_no_guess', 'color_name', 'damaged', 'severity', 'damage_tags', 'damage_notes', 'condition_guess', 'confidence'],
+};
+
+export async function analyzePhoto(buffer, mimetype, hint = '') {
+  const c = client();
+  const media = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(mimetype) ? mimetype : 'image/jpeg';
+  try {
+    const response = await c.beta.messages.create({
+      ...BASE(),
+      output_config: { effort: effort(), format: { type: 'json_schema', schema: PHOTO_SCHEMA } },
+      max_tokens: 4000,
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: media, data: buffer.toString('base64') } },
+          { type: 'text', text: `Inspect this LEGO item photo for a collection inventory. Identify it if you can (use BrickLink numbering and color names), and assess physical condition carefully: scratches, cracks, stress marks (white lines), bite/teeth marks, discoloration or yellowing, sun fading, worn or faded printing, sticker residue, missing pieces, box/packaging damage. If it looks fine, damaged=false and severity="none". ${hint ? `Context from the user: ${hint}` : ''}` },
+        ],
+      }],
+    });
+    if (response.stop_reason === 'refusal') throw Object.assign(new Error('Claude declined to analyze this image.'), { status: 422 });
+    const text = response.content.find((b) => b.type === 'text')?.text;
+    return JSON.parse(text);
+  } catch (e) { throw friendlyError(e); }
+}
+
+function friendlyError(e) {
+  if (e instanceof Anthropic.AuthenticationError) return Object.assign(new Error('Claude: the Anthropic API key was rejected. Check it in Settings.'), { status: 401 });
+  if (e instanceof Anthropic.RateLimitError) return Object.assign(new Error('Claude: rate limited — wait a moment and try again.'), { status: 429 });
+  if (e instanceof Anthropic.BadRequestError) return Object.assign(new Error(`Claude: ${e.message}`), { status: 400 });
+  if (e instanceof Anthropic.APIConnectionError) return Object.assign(new Error('Claude: could not reach the Anthropic API. Check your internet connection.'), { status: 502 });
+  if (e instanceof Anthropic.APIError) return Object.assign(new Error(`Claude API error ${e.status}: ${e.message}`), { status: 502 });
+  return e;
+}

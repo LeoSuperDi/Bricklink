@@ -1,0 +1,78 @@
+{
+  "name": "brickvault",
+  "version": "1.0.0",
+  "description": "LEGO collection manager: scan parts with Brickognize, track values like BrickEconomy, and always know which drawer things go in.",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "web": "node src/server.js",
+    "test": "node --test test/*.test.js",
+    "dist:mac": "electron-builder --mac",
+    "dist:mac:arm": "electron-builder --mac --arm64",
+    "dist:mac:intel": "electron-builder --mac --x64"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LeoSuperDi/Bricklink.git"
+  },
+  "author": "BrickVault",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/LeoSuperDi/Bricklink/issues"
+  },
+  "homepage": "https://github.com/LeoSuperDi/Bricklink#readme",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
+    "sql.js": "^1.17.0"
+  },
+  "devDependencies": {
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0"
+  },
+  "productName": "BrickVault",
+  "type": "module",
+  "build": {
+    "appId": "app.brickvault.desktop",
+    "productName": "BrickVault",
+    "files": [
+      "electron/**",
+      "src/**",
+      "public/**",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "identity": "-",
+      "hardenedRuntime": false,
+      "extendInfo": {
+        "NSCameraUsageDescription": "BrickVault uses the camera to scan LEGO parts, sets and minifigs."
+      }
+    },
+    "dmg": {
+      "title": "BrickVault"
+    }
+  }
+}

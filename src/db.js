@@ -1,0 +1,212 @@
+// SQLite via sql.js (WASM) — pure JS, so it runs unchanged inside Electron on macOS
+// with no native module rebuilds. The DB lives in memory and is flushed to disk
+// shortly after every write.
+import initSqlJs from 'sql.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+
+let SQL;
+let raw;
+let dbFile;
+let saveTimer = null;
+let secretCodec = null; // { encrypt(str)->str, decrypt(str)->str } from Electron safeStorage
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+
+CREATE TABLE IF NOT EXISTS storage_units (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT 'bin',
+  parent_id INTEGER REFERENCES storage_units(id) ON DELETE CASCADE,
+  capacity INTEGER NOT NULL DEFAULT 0,
+  accepts TEXT NOT NULL DEFAULT 'parts',
+  rule TEXT,
+  slot_key TEXT,
+  slot_strategy TEXT,
+  is_damaged_bin INTEGER NOT NULL DEFAULT 0,
+  color TEXT,
+  notes TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL DEFAULT 'part',
+  item_no TEXT NOT NULL,
+  name TEXT,
+  color_id INTEGER,
+  color_name TEXT,
+  category TEXT,
+  theme TEXT,
+  year INTEGER,
+  image_url TEXT,
+  qty INTEGER NOT NULL DEFAULT 1,
+  condition TEXT NOT NULL DEFAULT 'used',
+  sealed INTEGER NOT NULL DEFAULT 0,
+  damaged INTEGER NOT NULL DEFAULT 0,
+  damage_tags TEXT,
+  damage_notes TEXT,
+  damage_severity TEXT,
+  storage_id INTEGER REFERENCES storage_units(id) ON DELETE SET NULL,
+  from_set TEXT,
+  purchase_price REAL,
+  purchase_date TEXT,
+  current_value REAL,
+  value_source TEXT,
+  value_updated_at TEXT,
+  tags TEXT,
+  notes TEXT,
+  source TEXT,
+  external TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_items_no ON items(kind, item_no, color_id);
+CREATE INDEX IF NOT EXISTS idx_items_storage ON items(storage_id);
+
+CREATE TABLE IF NOT EXISTS price_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  item_no TEXT NOT NULL,
+  date TEXT NOT NULL DEFAULT (date('now')),
+  value_new REAL,
+  value_used REAL,
+  source TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ph ON price_history(kind, item_no, date);
+
+CREATE TABLE IF NOT EXISTS portfolio_snapshots (
+  date TEXT PRIMARY KEY, total_value REAL, total_cost REAL, item_count INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS wishlist (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL DEFAULT 'set',
+  item_no TEXT NOT NULL,
+  name TEXT,
+  image_url TEXT,
+  target_price REAL,
+  current_price REAL,
+  retail_price REAL,
+  retiring TEXT,
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS activity (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  action TEXT NOT NULL,
+  detail TEXT
+);
+`;
+
+export async function initDb({ dataDir, codec } = {}) {
+  const dir = dataDir || process.env.BRICKVAULT_DATA || path.resolve('data');
+  fs.mkdirSync(dir, { recursive: true });
+  dbFile = path.join(dir, 'brickvault.sqlite');
+  secretCodec = codec || null;
+  const wasmPath = require.resolve('sql.js/dist/sql-wasm.wasm');
+  SQL = await initSqlJs({ wasmBinary: fs.readFileSync(wasmPath) });
+  raw = fs.existsSync(dbFile) ? new SQL.Database(fs.readFileSync(dbFile)) : new SQL.Database();
+  raw.run('PRAGMA foreign_keys = ON;');
+  raw.exec(SCHEMA);
+  flush();
+  return dbFile;
+}
+
+export function dataFile() { return dbFile; }
+
+function scheduleSave() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => { saveTimer = null; flush(); }, 250);
+}
+
+export function flush() {
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+  if (!raw || !dbFile) return;
+  const tmp = dbFile + '.tmp';
+  fs.writeFileSync(tmp, Buffer.from(raw.export()));
+  fs.renameSync(tmp, dbFile);
+  // export() resets this pragma in sql.js
+  raw.run('PRAGMA foreign_keys = ON;');
+}
+
+const clean = (params) => params.map((p) => (p === undefined ? null : typeof p === 'boolean' ? (p ? 1 : 0) : p));
+
+// Minimal better-sqlite3-style API on top of sql.js.
+export const db = {
+  get(sql, ...params) {
+    const st = raw.prepare(sql);
+    try {
+      st.bind(clean(params));
+      return st.step() ? st.getAsObject() : undefined;
+    } finally { st.free(); }
+  },
+  all(sql, ...params) {
+    const st = raw.prepare(sql);
+    const rows = [];
+    try {
+      st.bind(clean(params));
+      while (st.step()) rows.push(st.getAsObject());
+    } finally { st.free(); }
+    return rows;
+  },
+  run(sql, ...params) {
+    raw.run(sql, clean(params));
+    const id = raw.exec('SELECT last_insert_rowid() AS id')[0]?.values[0][0];
+    const changes = raw.getRowsModified();
+    scheduleSave();
+    return { lastInsertRowid: id, changes };
+  },
+  transaction(fn) {
+    raw.run('BEGIN');
+    try { const r = fn(); raw.run('COMMIT'); scheduleSave(); return r; }
+    catch (e) { raw.run('ROLLBACK'); throw e; }
+  },
+};
+
+const SECRET_KEYS = new Set(['anthropic_key', 'rebrickable_key', 'brickeconomy_key',
+  'bricklink_consumer_key', 'bricklink_consumer_secret', 'bricklink_token', 'bricklink_token_secret']);
+
+export function getSetting(key, fallback = null) {
+  const row = db.get('SELECT value FROM settings WHERE key = ?', key);
+  if (!row) return fallback;
+  let v = JSON.parse(row.value);
+  if (SECRET_KEYS.has(key) && v && typeof v === 'object' && v.enc) {
+    try { v = secretCodec ? secretCodec.decrypt(v.enc) : null; } catch { v = null; }
+  }
+  return v ?? fallback;
+}
+
+export function setSetting(key, value) {
+  let v = value;
+  if (SECRET_KEYS.has(key) && value && secretCodec) v = { enc: secretCodec.encrypt(String(value)) };
+  db.run('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    key, JSON.stringify(v));
+}
+
+export function isSecretKey(key) { return SECRET_KEYS.has(key); }
+
+export function logActivity(action, detail) {
+  db.run('INSERT INTO activity(action, detail) VALUES(?, ?)', action, detail ?? null);
+}
+
+const JSON_FIELDS = ['damage_tags', 'tags', 'external', 'rule'];
+export function hydrate(row) {
+  if (!row) return row;
+  const out = { ...row };
+  for (const f of JSON_FIELDS) {
+    if (f in out) {
+      try { out[f] = out[f] ? JSON.parse(out[f]) : (f === 'rule' || f === 'external' ? null : []); }
+      catch { out[f] = null; }
+    }
+  }
+  for (const b of ['damaged', 'sealed', 'is_damaged_bin']) if (b in out) out[b] = !!out[b];
+  return out;
+}

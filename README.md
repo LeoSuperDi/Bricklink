@@ -1,1 +1,101 @@
-# Bricklink
+# BrickVault
+
+A Mac app for your LEGO collection. It combines:
+
+- **Scanning like Brickognize.** Drop a photo, paste one, or hold a piece up to your MacBook's webcam to identify parts, sets and minifigs.
+- **Values like BrickEconomy.** Track what you paid and what things are worth now (new and used), see how much you've gained or lost, check growth, retirement dates and forecasts, and keep a wishlist with target prices.
+- **An organizer that tells you where things go.** Each time you add something, BrickVault shows you which cabinet and drawer to put it in, based on the sorting style you picked.
+- **Claude.** Ask questions about your collection, like "where are my red 1×2 plates?". Claude can tag damage and move items for you, and it can check a photo for damage and color.
+- **Damage tracking.** Mark pieces as damaged (scratched, cracked, bite marks, yellowed, and so on) and set how bad the damage is. Damaged pieces go to a repair bin and count for less in your value totals.
+
+Everything stays on your Mac. Your API keys are encrypted with the macOS Keychain.
+
+---
+
+## Install on your MacBook
+
+### Option A: download a built app (no coding)
+
+1. On GitHub, open this repo, click **Actions**, then **Build macOS app**, then **Run workflow**.
+2. When the run finishes (about 5 minutes), download **BrickVault-macOS** from the run page and unzip it.
+3. Open the `.dmg` for your Mac:
+   - `arm64` is for Apple Silicon (M1, M2, M3, M4).
+   - `x64` is for Intel Macs.
+4. Drag **BrickVault** into **Applications**.
+5. The app isn't signed with a paid Apple Developer ID, so the first time you open it, **right-click the app, choose Open, then click Open**.
+   - If macOS says the app "is damaged", run this once in Terminal, then open the app again:
+     ```
+     xattr -cr /Applications/BrickVault.app
+     ```
+
+### Option B: build it yourself
+
+You need [Node.js 22+](https://nodejs.org).
+
+```bash
+git clone <this repo> && cd Bricklink
+npm install
+npm start            # run the app right away
+npm run dist:mac     # or build BrickVault.dmg into ./dist
+```
+
+---
+
+## API keys (Settings)
+
+| Service | What it powers | Cost |
+|---|---|---|
+| **Brickognize** | Identifying parts, sets and minifigs from photos | Free, no key needed |
+| **Anthropic (Claude)** | Ask Claude, and photo checks for damage and color | Pay as you go: [console.anthropic.com](https://console.anthropic.com/) |
+| **Rebrickable** | Part categories, set part lists, parting out a set, build checks | Free: [rebrickable.com/api](https://rebrickable.com/api/) |
+| **BrickEconomy** | Set and minifig values, growth, retirement dates, forecasts | Needs BrickEconomy Premium |
+| **BrickLink** | Price guide for parts, sets and minifigs | Free: [register a consumer](https://www.bricklink.com/v2/api/register_consumer.page), then create an access token for IP `0.0.0.0` |
+
+Every key is optional. Without any keys, scanning, storage and organizing still work. A built-in list of common parts lets BrickVault name and sort them without a key.
+
+---
+
+## How the organizer works
+
+1. **Set up your storage** in the **Storage** tab. Add a cabinet with a grid of drawers (they're named A1, A2…), plus any single bins, boxes, shelves or cases. You can give each one a maximum number of pieces. Mark one bin as your **damaged/repair bin**.
+2. **Pick a sorting style** in the **Organize** tab:
+   - By part category (the classic BrickLink-seller setup)
+   - By color
+   - Category, then color
+   - Rainbow (color families)
+   - By exact part
+   - Bulk sort (about 10 broad groups)
+   - By size
+   - Keep sets together
+   - By theme
+3. **Scan or add a piece.** BrickVault picks a drawer in this order:
+   1. If it's damaged and you have a repair bin, it goes there.
+   2. If you already have that exact part in that color, it goes in the same drawer.
+   3. If a drawer has a **pinned rule** that matches (for example, "Technic pins" or "Blue only"), it goes there.
+   4. If a drawer is already labeled for that group and has room, it goes there.
+   5. Otherwise, the next empty drawer gets labeled for that group (including when the last one fills up).
+4. **Switch styles any time.** BrickVault shows a printable list of what to move, and it keeps each group in the drawer where most of it already is, so you move as little as possible.
+5. **Print labels** from the Storage tab.
+
+## Other features
+
+- **Set Lookup**: value new and used, retail price, how it compares to retail, 12-month growth, retirement status, 2- and 5-year forecasts, price history, and whether you already own it.
+- **Build Check**: shows how much of a set you can build from your loose parts, and which drawer to pull each part from.
+- **Part out**: adds every part from a set to your inventory and files each one in its drawer.
+- **Export and import**: a full JSON backup, CSV, and BrickLink XML (works for BrickLink wanted lists and mass upload).
+
+## Development
+
+```bash
+npm run web   # the same app in your browser at http://127.0.0.1:4321 (data in ./data)
+npm test
+```
+
+Code layout:
+
+- `electron/main.js` is the Mac app window.
+- `src/server.js` handles the app's internal requests.
+- `src/organizer.js` is the sorting engine.
+- `src/integrations.js` talks to Brickognize, Rebrickable, BrickEconomy and BrickLink.
+- `src/claude.js` handles the assistant and photo analysis.
+- `public/` is the interface.

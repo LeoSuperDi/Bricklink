@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: mediastream:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'">
+  <title>BrickVault</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <aside id="sidebar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="2" y="11" width="28" height="17" rx="3" fill="#f2cd37"/>
+        <rect x="6" y="5" width="8" height="7" rx="2" fill="#f2cd37"/>
+        <rect x="18" y="5" width="8" height="7" rx="2" fill="#f2cd37"/>
+        <rect x="2" y="22" width="28" height="6" rx="3" fill="#d6b11f"/>
+      </svg>
+      BrickVault
+    </div>
+    <nav id="nav">
+      <a href="#/dashboard" data-view="dashboard"><span class="ico">◧</span>Dashboard</a>
+      <a href="#/scan" data-view="scan"><span class="ico">⌖</span>Scan &amp; Add</a>
+      <a href="#/inventory" data-view="inventory"><span class="ico">☰</span>Inventory</a>
+      <a href="#/storage" data-view="storage"><span class="ico">▦</span>Storage</a>
+      <a href="#/organize" data-view="organize"><span class="ico">⇄</span>Organize</a>
+      <div class="sep"></div>
+      <a href="#/portfolio" data-view="portfolio"><span class="ico">↗</span>Value &amp; Portfolio</a>
+      <a href="#/lookup" data-view="lookup"><span class="ico">⌕</span>Set Lookup</a>
+      <a href="#/build" data-view="build"><span class="ico">✓</span>Build Check</a>
+      <a href="#/wishlist" data-view="wishlist"><span class="ico">♡</span>Wishlist</a>
+      <div class="sep"></div>
+      <a href="#/claude" data-view="claude"><span class="ico">✦</span>Ask Claude</a>
+      <a href="#/settings" data-view="settings"><span class="ico">⚙</span>Settings</a>
+    </nav>
+    <div class="foot" id="keystatus"></div>
+  </aside>
+  <main id="main">
+    <div class="dragbar"></div>
+    <div id="view" class="view"></div>
+  </main>
+  <div id="sheet-backdrop"></div>
+  <aside id="sheet"></aside>
+  <div class="toast-wrap" id="toasts"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

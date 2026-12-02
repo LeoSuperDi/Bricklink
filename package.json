@@ -7,9 +7,9 @@
     "start": "electron .",
     "web": "node src/server.js",
     "test": "node --test test/*.test.js",
-    "dist:mac": "electron-builder --mac",
-    "dist:mac:arm": "electron-builder --mac --arm64",
-    "dist:mac:intel": "electron-builder --mac --x64"
+    "dist:mac": "electron-builder --publish never --mac",
+    "dist:mac:arm": "electron-builder --publish never --mac --arm64",
+    "dist:mac:intel": "electron-builder --publish never --mac --x64"
   },
   "repository": {
     "type": "git",

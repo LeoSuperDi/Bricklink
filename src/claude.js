@@ -3,7 +3,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import crypto from 'node:crypto';
 import { db, hydrate, getSetting, logActivity } from './db.js';
-import { suggestLocation, applyPlacement, unitPath, STRATEGIES, activeStrategy } from './organizer.js';
+import { suggestLocation, applyPlacement, unitPath, STRATEGIES, activeStrategy, adviseStrategies } from './organizer.js';
 import { lookupValue } from './integrations.js';
 
 const DEFAULT_MODEL = 'claude-opus-5-5';
@@ -71,6 +71,11 @@ const TOOLS = [
       },
       required: ['kind', 'item_no'],
     },
+  },
+  {
+    name: 'sorting_advice',
+    description: 'Compare every sorting style against this collection and storage: how many groups each makes, whether they fit the drawers, a score, reasons, the recommended style, and tips such as giving tiny or Technic parts their own cabinet. Also returns each style\'s best-for, pros, cons and storage needs.',
+    input_schema: { type: 'object', properties: {} },
   },
   {
     name: 'collection_summary',
@@ -142,7 +147,7 @@ async function runTool(name, input) {
     case 'get_storage_map': {
       const units = db.all(`SELECT u.*, (SELECT COUNT(*) FROM items i WHERE i.storage_id=u.id) lots,
         (SELECT COALESCE(SUM(qty),0) FROM items i WHERE i.storage_id=u.id) pieces FROM storage_units u ORDER BY sort_order, id`).map(hydrate);
-      return units.map((u) => ({ id: u.id, path: unitPath(u.id), type: u.type, label: u.slot_key, pinned_rule: u.rule, capacity: u.capacity || 'unlimited', pieces: u.pieces, lots: u.lots, damaged_bin: u.is_damaged_bin, accepts: u.accepts }));
+      return units.map((u) => ({ id: u.id, path: unitPath(u.id), type: u.type, label: u.slot_key, pinned_rule: u.rule, own_sorting_style: u.strategy || null, capacity: u.capacity || 'unlimited', pieces: u.pieces, lots: u.lots, damaged_bin: u.is_damaged_bin, accepts: u.accepts }));
     }
     case 'where_should_this_go': {
       const s = suggestLocation({ qty: 1, ...input });
@@ -150,6 +155,8 @@ async function runTool(name, input) {
     }
     case 'collection_summary':
       return collectionSummary();
+    case 'sorting_advice':
+      return { ...adviseStrategies(), active_style: activeStrategy(), styles: Object.fromEntries(Object.entries(STRATEGIES).map(([id, st]) => [id, { label: st.label, best_for: st.best_for, pros: st.pros, cons: st.cons, storage: st.storage }])) };
     case 'tag_damage': {
       const item = hydrate(db.get('SELECT * FROM items WHERE id = ?', input.item_id));
       if (!item) return { error: `No item with id ${input.item_id}` };

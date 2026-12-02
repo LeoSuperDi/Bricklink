@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS storage_units (
   rule TEXT,
   slot_key TEXT,
   slot_strategy TEXT,
+  strategy TEXT,
   is_damaged_bin INTEGER NOT NULL DEFAULT 0,
   color TEXT,
   notes TEXT,
@@ -116,6 +117,9 @@ export async function initDb({ dataDir, codec } = {}) {
   raw = fs.existsSync(dbFile) ? new SQL.Database(fs.readFileSync(dbFile)) : new SQL.Database();
   raw.run('PRAGMA foreign_keys = ON;');
   raw.exec(SCHEMA);
+  // Migrations for databases made by older versions.
+  const cols = (t) => (raw.exec(`PRAGMA table_info(${t})`)[0]?.values || []).map((r) => r[1]);
+  if (!cols('storage_units').includes('strategy')) raw.run('ALTER TABLE storage_units ADD COLUMN strategy TEXT');
   flush();
   return dbFile;
 }

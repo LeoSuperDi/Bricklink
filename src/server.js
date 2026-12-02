@@ -3,9 +3,10 @@ import multer from 'multer';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initDb, db, hydrate, getSetting, setSetting, isSecretKey, logActivity, flush } from './db.js';
-import { COLORS, colorById, colorByName, inferCategory, commonPartName } from './catalog.js';
-import { STRATEGIES, activeStrategy, suggestLocation, applyPlacement, planReorganize, applyReorganize, unitPath } from './organizer.js';
+import { COLORS, colorById, colorByName, inferCategory, commonPartName, COLOR_FAMILIES, SIZE_CLASSES, BROAD_GROUPS } from './catalog.js';
+import { STRATEGIES, activeStrategy, suggestLocation, applyPlacement, planReorganize, applyReorganize, unitPath, adviseStrategies } from './organizer.js';
 import * as api from './integrations.js';
+import { SHEETS, stickerList, stickersPdf, renameToNumbers } from './stickers.js';
 import { chat, resetChat, analyzePhoto, collectionSummary } from './claude.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -101,8 +102,9 @@ export function createApp() {
   app.get('/api/meta', (req, res) => {
     res.json({
       colors: COLORS,
-      strategies: Object.entries(STRATEGIES).map(([id, s]) => ({ id, label: s.label, description: s.description })),
+      strategies: Object.entries(STRATEGIES).map(([id, s]) => ({ id, label: s.label, description: s.description, best_for: s.best_for, pros: s.pros, cons: s.cons, storage: s.storage })),
       strategy: activeStrategy(),
+      zones: { size: SIZE_CLASSES, group: BROAD_GROUPS(), color_family: COLOR_FAMILIES },
       currency: getSetting('currency', 'USD'),
       keys: {
         anthropic: !!(getSetting('anthropic_key') || process.env.ANTHROPIC_API_KEY),
@@ -304,9 +306,10 @@ export function createApp() {
 
   app.post('/api/storage', (req, res) => {
     const b = req.body || {};
-    const r = db.run(`INSERT INTO storage_units(name,type,parent_id,capacity,accepts,rule,is_damaged_bin,color,notes,sort_order)
-      VALUES(?,?,?,?,?,?,?,?,?,?)`, b.name || 'New bin', b.type || 'bin', b.parent_id || null, Number(b.capacity) || 0,
-    b.accepts || 'parts', b.rule ? JSON.stringify(b.rule) : null, b.is_damaged_bin ? 1 : 0, b.color || null, b.notes || null, Number(b.sort_order) || 0);
+    const r = db.run(`INSERT INTO storage_units(name,type,parent_id,capacity,accepts,rule,is_damaged_bin,color,notes,sort_order,strategy)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)`, b.name || 'New bin', b.type || 'bin', b.parent_id || null, Number(b.capacity) || 0,
+    b.accepts || 'parts', b.rule ? JSON.stringify(b.rule) : null, b.is_damaged_bin ? 1 : 0, b.color || null, b.notes || null, Number(b.sort_order) || 0,
+    STRATEGIES[b.strategy] ? b.strategy : null);
     res.json({ id: r.lastInsertRowid });
   });
 
@@ -316,8 +319,9 @@ export function createApp() {
     const rows = Math.min(Math.max(Number(b.rows) || 1, 1), 26);
     const cols = Math.min(Math.max(Number(b.cols) || 1, 1), 50);
     const ids = db.transaction(() => {
-      const parent = db.run('INSERT INTO storage_units(name,type,accepts,sort_order) VALUES(?,?,?,?)',
-        b.name || 'Cabinet', b.type || 'cabinet', b.accepts || 'parts', Number(b.sort_order) || 0).lastInsertRowid;
+      const parent = db.run('INSERT INTO storage_units(name,type,accepts,sort_order,strategy,rule) VALUES(?,?,?,?,?,?)',
+        b.name || 'Cabinet', b.type || 'cabinet', b.accepts || 'parts', Number(b.sort_order) || 0,
+        STRATEGIES[b.strategy] ? b.strategy : null, b.rule && Object.keys(b.rule).length ? JSON.stringify(b.rule) : null).lastInsertRowid;
       const out = [parent];
       let n = 0;
       for (let r = 0; r < rows; r++) {
@@ -337,11 +341,27 @@ export function createApp() {
     const fields = { name: b.name, type: b.type, parent_id: b.parent_id, capacity: b.capacity, accepts: b.accepts,
       rule: b.rule === undefined ? undefined : (b.rule && Object.keys(b.rule).length ? JSON.stringify(b.rule) : null),
       is_damaged_bin: b.is_damaged_bin === undefined ? undefined : (b.is_damaged_bin ? 1 : 0),
-      color: b.color, notes: b.notes, sort_order: b.sort_order, slot_key: b.slot_key, slot_strategy: b.slot_key === null ? null : undefined };
+      color: b.color, notes: b.notes, sort_order: b.sort_order, slot_key: b.slot_key, slot_strategy: b.slot_key === null ? null : undefined,
+      strategy: b.strategy === undefined ? undefined : (STRATEGIES[b.strategy] ? b.strategy : null) };
     if (Number(b.parent_id) === Number(req.params.id)) return res.status(400).json({ error: 'A unit cannot contain itself' });
     const cols = Object.keys(fields).filter((k) => fields[k] !== undefined);
     if (cols.length) db.run(`UPDATE storage_units SET ${cols.map((c) => c + '=?').join(',')} WHERE id=?`, ...cols.map((c) => fields[c]), req.params.id);
     res.json({ ok: true });
+  });
+
+  // ---------- stickers ----------
+  const stickerOpts = (q) => ({ scope: q.scope || 'all', numbering: ['name', 'sequential', 'cabinet'].includes(q.numbering) ? q.numbering : 'name' });
+  app.get('/api/stickers', (req, res) => res.json({ sheets: Object.entries(SHEETS).map(([id, s]) => ({ id, ...s, per_page: s.cols * s.rows })), stickers: stickerList(stickerOpts(req.query)) }));
+  app.get('/api/stickers.pdf', (req, res) => {
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename="brickvault-stickers.pdf"');
+    const off = (k) => req.query[k] === '0';
+    stickersPdf(res, { ...stickerOpts(req.query), sheet: req.query.sheet, start: req.query.start, show: { label: !off('label'), colors: !off('colors'), cabinet: !off('cabinet') } });
+  });
+  app.post('/api/stickers/rename', (req, res) => {
+    const n = renameToNumbers(stickerOpts(req.body || {}));
+    logActivity('storage', `Renumbered ${n} drawers to match the stickers`);
+    res.json({ renamed: n });
   });
 
   app.delete('/api/storage/:id', (req, res) => {
@@ -351,6 +371,8 @@ export function createApp() {
   });
 
   // ---------- organization ----------
+  app.get('/api/organize/advice', (req, res) => res.json(adviseStrategies()));
+
   app.get('/api/organize/plan', (req, res) => {
     const s = STRATEGIES[req.query.strategy] ? req.query.strategy : activeStrategy();
     res.json(planReorganize(s));

@@ -58,7 +58,7 @@ Every key is optional. Without any keys, scanning, storage and organizing still 
 ## How the organizer works
 
 1. **Set up your storage** in the **Storage** tab. Add a cabinet with a grid of drawers (they're named A1, A2…), plus any single bins, boxes, shelves or cases. You can give each one a maximum number of pieces. Mark one bin as your **damaged/repair bin**.
-2. **Pick a sorting style** in the **Organize** tab:
+2. **Pick a sorting style** in the **Sorting style** tab. The top of that page recommends the style that fits your collection and drawers best and explains why, and each style lists what it's best for, its strengths, its downsides and the storage it needs. Claude can explain it further too. The styles:
    - By part category (the classic BrickLink-seller setup)
    - By color
    - Category, then color
@@ -74,8 +74,10 @@ Every key is optional. Without any keys, scanning, storage and organizing still 
    3. If a drawer has a **pinned rule** that matches (for example, "Technic pins" or "Blue only"), it goes there.
    4. If a drawer is already labeled for that group and has room, it goes there.
    5. Otherwise, the next empty drawer gets labeled for that group (including when the last one fills up).
-4. **Switch styles any time.** BrickVault shows a printable list of what to move, and it keeps each group in the drawer where most of it already is, so you move as little as possible.
-5. **Print labels** from the Storage tab.
+   If cabinets have their own rules, steps 4 and 5 try the most specific cabinet that takes the piece first.
+4. **Use different styles for different cabinets** (optional). Each cabinet can have its own sorting style and take only certain pieces: a size, a kind of part, a color family, a category or a theme. For example, a small-parts case that takes only tiny pieces and sorts them by exact part, next to a big cabinet sorted by category. A piece goes to the most specific cabinet that takes it.
+5. **Switch styles any time.** BrickVault shows a printable list of what to move, and it keeps each group in the drawer where most of it already is, so you move as little as possible.
+6. **Print numbered stickers** from Storage, then Print stickers. You get a PDF for Avery 5160, 5167 and 5163 (US Letter), Avery L7160 and L7651 (A4), or plain paper with cut lines. Number drawers by their names (A1), by counting up (1, 2, 3) or by cabinet and drawer (1-01), and optionally rename the drawers in the app to match. Each sticker can show what goes in the drawer, which cabinet it's in and dots for the colors inside. You can skip stickers you've already used on a sheet. Print at 100% scale.
 
 ## Other features
 

@@ -82,7 +82,9 @@ export function inferCategory(name) {
 }
 
 // Broad "bulk sort" groups — good first-pass sorting for big piles.
-const BROAD = {
+export const COLOR_FAMILIES = ['Reds & Pinks', 'Oranges', 'Yellows', 'Greens', 'Blues', 'Purples', 'Earth tones', 'Grays', 'Black', 'White', 'Transparent', 'Metallic'];
+export const SIZE_CLASSES = ['Tiny', 'Small', 'Medium', 'Large', 'Odd shapes'];
+export const BROAD = {
   Bricks: ['Bricks', 'Arches & Round Bricks'],
   Plates: ['Plates', 'Wedge Plates', 'Baseplates'],
   Tiles: ['Tiles'],
@@ -93,6 +95,7 @@ const BROAD = {
   'Connectors & Hinges': ['Hinges, Brackets & Clips'],
   'Nature & Decor': ['Plants', 'Animals', 'Stickers'],
 };
+export const BROAD_GROUPS = () => [...Object.keys(BROAD), 'Specialty & Misc'];
 export function broadGroup(category) {
   for (const [group, cats] of Object.entries(BROAD)) if (cats.includes(category)) return group;
   return 'Specialty & Misc';

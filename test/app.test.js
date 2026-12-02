@@ -135,3 +135,31 @@ test('Claude chat runs tools against the inventory', async () => {
   assert.ok(fakeRequests[0].tools.some((t) => t.name === 'search_inventory'));
   assert.equal(fakeRequests[1].messages[2].content[0].type, 'tool_result');
 });
+
+test('cabinets can have their own style and take only some pieces', async () => {
+  const { ids } = await call('/storage/bulk', 'POST', { name: 'Tiny case', type: 'case', rows: 1, cols: 3, strategy: 'part', rule: { size: 'Tiny' } });
+  const s = await call('/suggest', 'POST', { item_no: '3024', color_id: 5 }); // Plate 1 x 1: tiny
+  assert.equal(s.path, 'Tiny case › Drawer 1');
+  assert.equal(s.key, '3024 Plate 1 x 1', 'the case sorts by exact part');
+  assert.match(s.reason, /Tiny case is where these go/);
+  const big = await call('/suggest', 'POST', { item_no: '3032', color_id: 5 }); // Plate 4 x 6: not tiny
+  assert.ok(!big.path?.startsWith('Tiny case'), 'big pieces stay out of the tiny case');
+  await call(`/storage/${ids[0]}`, 'DELETE');
+});
+
+test('sorting advice ranks every style with reasons', async () => {
+  const a = await call('/organize/advice');
+  assert.equal(a.ranked.length, 9);
+  assert.ok(a.ranked[0].score >= a.ranked[8].score);
+  assert.ok(a.ranked.every((r) => r.reasons.length > 0));
+  assert.match(a.summary, /works best/);
+});
+
+test('sticker PDF and numbering', async () => {
+  const list = await call('/stickers?numbering=cabinet');
+  assert.equal(list.stickers[0].code, '1-01');
+  const r = await fetch(base + '/stickers.pdf?sheet=avery5167&numbering=sequential');
+  assert.equal(r.headers.get('content-type'), 'application/pdf');
+  const buf = Buffer.from(await r.arrayBuffer());
+  assert.equal(buf.subarray(0, 5).toString(), '%PDF-');
+});

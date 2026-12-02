@@ -6,7 +6,7 @@ function h(tag, attrs = {}, ...kids) {
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
     if (k === 'class') el.className = v;
-    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k === 'style' && typeof v === 'object') for (const [sk, sv] of Object.entries(v)) { if (sk.startsWith('--')) el.style.setProperty(sk, sv); else el.style[sk] = sv; }
     else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
     else if (k === 'value') el.value = v;
     else if (k === 'checked') el.checked = !!v;
@@ -567,7 +567,7 @@ function drawerTile(u, highlight, done) {
 
 views.storage = async (root, params) => {
   root.append(viewHead('Storage', 'Drawers get labeled as you add pieces. Click one to see what’s inside or to pin what belongs there.',
-    h('button', { class: 'btn', onclick: () => printLabels() }, 'Print labels'),
+    h('a', { class: 'btn', href: '#/stickers' }, 'Print stickers'),
     h('button', { class: 'btn', onclick: () => unitDialog({}, render) }, 'Add a bin or box'),
     h('button', { class: 'btn primary', onclick: () => cabinetDialog(render) }, 'Add a cabinet')));
   const body = h('div');
@@ -674,37 +674,186 @@ async function unitSheet(u, done) {
       h('td', {}, r.damaged ? h('span', { class: 'chip dmg' }, 'Damaged') : null))))) : h('p', { class: 'muted', style: { margin: 0 } }, 'Empty.')));
 }
 
-async function printLabels() {
-  const units = (await loadStorage()).filter((u) => !u.children);
-  $('#view').replaceChildren(viewHead('Drawer labels', 'Cut these out and stick them on the front of each drawer.', h('button', { class: 'btn', onclick: () => go('storage') }, 'Back to storage'), h('button', { class: 'btn primary', onclick: () => window.print() }, 'Print')),
-    h('div', { class: 'labels' }, units.map((u) => h('div', { class: 'label-card' }, h('div', { class: 'lk' }, u.is_damaged_bin ? 'Damaged' : u.rule ? ruleText(u.rule) : u.slot_key || ' '), h('div', { class: 'ln' }, u.path)))));
-}
+// ---------------------------------------------------------------- stickers
+const stickerState = { sheet: 'avery5160', numbering: 'name', scope: 'all', label: true, colors: true, cabinet: true, start: 0, rename: false };
+views.stickers = async (root) => {
+  const units = await loadStorage();
+  root.append(viewHead('Drawer stickers', 'Number your drawers and bins, then print the stickers on a label sheet or on plain paper.', h('a', { class: 'btn', href: '#/storage' }, 'Back to storage')));
+  if (!units.length) {
+    root.append(h('div', { class: 'empty' }, h('p', {}, 'Add your storage first, then come back to print stickers for it.'), h('a', { class: 'btn primary', href: '#/storage' }, 'Set up storage')));
+    return;
+  }
+  const st = stickerState;
+  const cabinets = units.filter((u) => !u.parent_id && u.children);
+  const preview = h('div', { class: 'sheet-wrap' });
+  const count = h('p', { class: 'small muted', style: { margin: '10px 0 0' } });
+  const renameRow = h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: st.rename, onchange: (e) => { st.rename = e.target.checked; } }), 'Also rename the drawers in BrickVault to these numbers');
+  const qs = () => new URLSearchParams({ sheet: st.sheet, numbering: st.numbering, scope: st.scope, start: st.start, label: st.label ? 1 : 0, colors: st.colors ? 1 : 0, cabinet: st.cabinet ? 1 : 0 });
+  let data = await api('/stickers?' + qs());
+  const seg = (key, opts) => h('div', { class: 'seg', role: 'radiogroup' }, opts.map(([v, l]) => h('button', { type: 'button', class: st[key] === v ? 'on' : '', onclick: (e) => {
+    st[key] = v; e.currentTarget.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === e.currentTarget)); refresh();
+  } }, l)));
+  const check = (key, label) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: st[key], onchange: (e) => { st[key] = e.target.checked; draw(); } }), label);
+
+  const download = h('button', { class: 'btn primary', onclick: async () => {
+    try {
+      if (st.rename && st.numbering !== 'name') {
+        const r = await api('/stickers/rename', { method: 'POST', body: { numbering: st.numbering, scope: st.scope } });
+        await loadStorage(); toast(`Renamed ${plural(r.renamed, 'drawer')} to match.`);
+        st.numbering = 'name'; st.rename = false;
+      }
+      const a = h('a', { href: '/api/stickers.pdf?' + qs(), download: 'brickvault-stickers.pdf' });
+      document.body.append(a); a.click(); a.remove();
+      if (!st.rename) go('stickers');
+    } catch (e) { fail(e); }
+  } }, 'Download PDF');
+
+  root.append(h('div', { class: 'grid2', style: { alignItems: 'start', gridTemplateColumns: 'minmax(0, 5fr) minmax(0, 6fr)' } },
+    h('div', { class: 'col', style: { gap: '18px' } },
+      fld('Label sheet', h('select', { onchange: (e) => { st.sheet = e.target.value; draw(); } }, data.sheets.map((x) => h('option', { value: x.id, selected: st.sheet === x.id }, x.name)))),
+      h('div', { class: 'col', style: { gap: '6px' } }, h('span', { class: 'small', style: { fontWeight: 600, color: 'var(--ink-2)' } }, 'Numbering'),
+        seg('numbering', [['name', 'A1, A2'], ['sequential', '1, 2, 3'], ['cabinet', '1-01, 1-02']]),
+        h('p', { class: 'small muted', style: { margin: 0 } }, 'A1 uses the drawer names. 1, 2, 3 counts every drawer. 1-01 is cabinet 1, drawer 01.'), renameRow),
+      fld('Which drawers', h('select', { onchange: (e) => { st.scope = e.target.value; refresh(); } },
+        h('option', { value: 'all', selected: st.scope === 'all' }, 'All drawers and bins'),
+        h('option', { value: 'labeled', selected: st.scope === 'labeled' }, 'Only drawers that have a label'),
+        cabinets.map((c) => h('option', { value: 'cab:' + c.id, selected: st.scope === 'cab:' + c.id }, `Only ${c.name}`)))),
+      h('div', { class: 'col', style: { gap: '6px' } }, h('span', { class: 'small', style: { fontWeight: 600, color: 'var(--ink-2)' } }, 'On each sticker'),
+        check('label', 'What goes in it'), check('cabinet', 'Which cabinet it’s in'), check('colors', 'Dots for the colors inside')),
+      fld('Stickers already used on the first sheet', h('input', { type: 'number', min: 0, value: st.start, style: { maxWidth: '120px' }, oninput: (e) => { st.start = Math.max(0, Number(e.target.value) || 0); draw(); } })),
+      h('div', { class: 'row' }, download),
+      h('p', { class: 'small muted', style: { margin: 0 } }, 'Print at 100% scale (turn off “fit to page”) so the stickers line up with the sheet.')),
+    h('div', {}, preview, count)));
+
+  async function refresh() { data = await api('/stickers?' + qs()); draw(); }
+  function draw() {
+    renameRow.style.display = st.numbering === 'name' ? 'none' : '';
+    const sh = data.sheets.find((x) => x.id === st.sheet) || data.sheets[0];
+    const W = 460; const k = W / sh.page[0];
+    const page = h('div', { class: 'sheet-page', style: { width: W + 'px', height: sh.page[1] * k + 'px' } });
+    const per = sh.cols * sh.rows;
+    const skip = Math.min(st.start, per - 1);
+    for (let n = 0; n < per; n++) {
+      const col = n % sh.cols; const row = Math.floor(n / sh.cols);
+      const box = { left: (sh.left + col * (sh.w + sh.gapX)) * k + 'px', top: (sh.top + row * (sh.h + sh.gapY)) * k + 'px', width: sh.w * k + 'px', height: sh.h * k + 'px' };
+      const s = n >= skip ? data.stickers[n - skip] : null;
+      if (!s) { page.append(h('div', { class: 'stk ' + (n < skip ? 'used' : 'blank'), style: box })); continue; }
+      const hh = sh.h * k; const small = sh.h < 45;
+      page.append(h('div', { class: 'stk' + (s.damaged ? ' dmg' : '') + (small ? ' small' : ''), style: { ...box, '--h': hh + 'px' } },
+        h('i', { class: 'stk-bar' }),
+        h('div', { class: 'stk-body' }, h('b', {}, s.code),
+          st.label && s.label ? h('span', { class: 'stk-lbl' }, s.label) : null,
+          st.cabinet && s.cabinet && !small ? h('span', { class: 'stk-cab' }, s.cabinet) : null),
+        st.colors && s.colors.length && sh.h >= 40 ? h('span', { class: 'dots' }, s.colors.slice(0, 8).map((c) => h('i', { style: { background: '#' + c } }))) : null));
+    }
+    preview.replaceChildren(page);
+    const sheets = Math.ceil((data.stickers.length + skip) / per) || 1;
+    count.textContent = `${plural(data.stickers.length, 'sticker')} on ${plural(sheets, 'sheet')}. This shows the first sheet.`;
+  }
+  draw();
+};
 
 // ---------------------------------------------------------------- sorting style
+const RULE_KINDS = [['', 'Anything'], ['size', 'Pieces of a size'], ['group', 'A kind of part'], ['color_family', 'A color family'], ['category', 'One category'], ['theme', 'One theme']];
 views.organize = async (root) => {
-  root.append(viewHead('Sorting style', 'Choose how your drawers are organized. New pieces follow it, and switching gives you a list of what to move.'));
-  const [settings, unsorted] = await Promise.all([api('/settings'), api('/items?unsorted=1')]);
-  let selected = settings.org_strategy || 'category';
-  const planBox = h('div');
-  const list = h('div', { class: 'strategies', role: 'radiogroup' }, meta.strategies.map((s) => {
-    const c = h('button', { type: 'button', role: 'radio', 'aria-checked': String(s.id === selected), class: 'strategy' + (s.id === selected ? ' on' : '') },
-      h('span', { class: 'radio' }), h('h3', {}, s.label, s.id === settings.org_strategy ? h('small', {}, 'In use') : null), h('p', {}, s.description));
-    c.onclick = () => { selected = s.id; list.querySelectorAll('.strategy').forEach((x) => { x.classList.toggle('on', x === c); x.setAttribute('aria-checked', String(x === c)); }); preview(); };
+  root.append(viewHead('Sorting style', 'How your drawers are organized. New pieces follow it, and changing it gives you a list of what to move.'));
+  const [settings, unsorted, advice, units] = await Promise.all([api('/settings'), api('/items?unsorted=1'), api('/organize/advice'), loadStorage()]);
+  const current = settings.org_strategy || 'category';
+  const rank = Object.fromEntries(advice.ranked.map((r) => [r.id, r]));
+  let selected = current;
+  const labelOf = (id) => meta.strategies.find((x) => x.id === id)?.label || id;
+
+  // What's best for this collection
+  root.append(h('section', { class: 'card' },
+    h('div', { class: 'section-title' }, h('h2', {}, 'What works best for you')),
+    h('p', { class: 'lede', style: { margin: '0 0 14px' } }, advice.summary),
+    h('div', { class: 'row' },
+      advice.recommended !== current ? h('button', { class: 'btn primary', onclick: () => pick(advice.recommended, true) }, `Look at ${labelOf(advice.recommended).toLowerCase()}`) : h('span', { class: 'chip ok' }, 'That’s the style you use'),
+      meta.keys.anthropic ? h('button', { class: 'btn ghost', onclick: () => { chatState.pending = `Explain which sorting style is best for my collection and storage, and why. The app recommends ${labelOf(advice.recommended)}. Should I use different styles for different cabinets?`; go('claude'); } }, 'Ask Claude to explain') : null),
+    advice.tips.length ? h('ul', { class: 'tips' }, advice.tips.map((t) => h('li', {}, t))) : null));
+
+  // The styles
+  const detail = h('div');
+  const list = h('div', { class: 'strategies', role: 'radiogroup', 'aria-label': 'Sorting style' }, meta.strategies.map((st) => {
+    const r = rank[st.id];
+    const fitText = !advice.stats.pieces ? null : !advice.stats.drawers ? `${plural(r.groups, 'group')}` : r.fits ? `${plural(r.groups, 'group')}, fits your drawers` : `${plural(r.groups, 'group')}, needs ${plural(r.groups - advice.stats.drawers, 'more drawer')}`;
+    const c = h('button', { type: 'button', role: 'radio', 'aria-checked': String(st.id === selected), class: 'strategy' + (st.id === selected ? ' on' : ''), 'data-id': st.id },
+      h('span', { class: 'radio' }),
+      h('h3', {}, st.label, st.id === current ? h('small', {}, 'In use') : null, st.id === advice.recommended ? h('small', { class: 'rec' }, 'Best fit') : null),
+      h('p', {}, st.description),
+      fitText ? h('p', { class: 'fit' + (r.fits ? '' : ' bad') }, fitText) : null);
+    c.onclick = () => pick(st.id);
     return c;
   }));
-  root.append(list);
+  root.append(list, detail);
+
   if (unsorted.length) {
-    root.append(h('div', { class: 'callout row', style: { justifyContent: 'space-between', marginBottom: '28px' } },
-      h('span', {}, h('b', {}, `${plural(unsorted.length, 'item')} ${unsorted.length === 1 ? 'has' : 'have'} no place yet.`), ' Give them one using the style in use.'),
+    root.append(h('div', { class: 'callout row', style: { justifyContent: 'space-between', margin: '28px 0' } },
+      h('span', {}, h('b', {}, `${plural(unsorted.length, 'item')} ${unsorted.length === 1 ? 'has' : 'have'} no place yet.`), ' Give them one using the styles in use.'),
       h('button', { class: 'btn primary', onclick: async () => { const r = await api('/organize/place-unsorted', { method: 'POST' }); toast(`Placed ${r.placed.length}.${r.remaining ? ` ${r.remaining} still need storage.` : ''}`); go('organize'); } }, 'Put them away')));
   }
+  const planBox = h('div');
   root.append(planBox);
+
+  // Different styles for different cabinets
+  const roots = units.filter((u) => !u.parent_id && !u.is_damaged_bin);
+  const zoneBox = h('div');
+  root.append(section('Different styles for different cabinets',
+    h('p', { class: 'muted', style: { margin: '0 0 14px', maxWidth: '68ch' } }, 'Each cabinet can sort its own way and take only certain pieces. For example, a small-parts case that takes tiny pieces sorted by exact part, next to a big cabinet sorted by category. Pieces go to the most specific cabinet that takes them.'),
+    zoneBox));
+  const zoneRows = () => zoneBox.replaceChildren(roots.length ? h('table', { class: 'list zones' },
+    h('thead', {}, h('tr', {}, h('th', {}, 'Cabinet or bin'), h('th', {}, 'Sorting style'), h('th', {}, 'Takes'))),
+    h('tbody', {}, roots.map(zoneRow))) : h('p', { class: 'muted' }, 'Add storage to set styles per cabinet.'));
+  function zoneRow(u) {
+    const rule = u.rule || {};
+    let kind = RULE_KINDS.map(([k]) => k).find((k) => k && rule[k]) || '';
+    let value = kind ? rule[kind] : '';
+    const valueBox = h('span');
+    const save = async (patch) => {
+      try { await api('/storage/' + u.id, { method: 'PUT', body: patch }); Object.assign(u, patch); toast(`Saved ${u.name}.`); preview(); } catch (e) { fail(e); }
+    };
+    const saveRule = () => save({ rule: kind && value ? { [kind]: value } : null });
+    const renderValue = () => {
+      const opts = { size: meta.zones.size, group: meta.zones.group, color_family: meta.zones.color_family }[kind];
+      valueBox.replaceChildren(!kind ? '' : opts
+        ? h('select', { 'aria-label': 'Which', onchange: (e) => { value = e.target.value; saveRule(); } }, h('option', { value: '' }, 'Choose'), opts.map((o) => h('option', { selected: value === o }, o)))
+        : h('input', { type: 'text', 'aria-label': 'Which', value, placeholder: kind === 'theme' ? 'Star Wars' : 'Plates', onchange: (e) => { value = e.target.value.trim(); saveRule(); } }));
+    };
+    renderValue();
+    return h('tr', {},
+      h('td', {}, h('b', {}, u.name), h('div', { class: 'sub2' }, u.children ? plural(u.children, u.type === 'case' ? 'slot' : 'drawer') : u.type)),
+      h('td', {}, h('select', { 'aria-label': `Sorting style for ${u.name}`, onchange: (e) => save({ strategy: e.target.value || null }) },
+        h('option', { value: '' }, `Default: ${labelOf(current).toLowerCase()}`),
+        meta.strategies.map((x) => h('option', { value: x.id, selected: u.strategy === x.id }, x.label)))),
+      h('td', {}, h('div', { class: 'row', style: { flexWrap: 'nowrap', gap: '8px' } },
+        h('select', { 'aria-label': `What ${u.name} takes`, onchange: (e) => { kind = e.target.value; value = ''; renderValue(); if (!kind) saveRule(); } }, RULE_KINDS.map(([k, l]) => h('option', { value: k, selected: kind === k }, l))),
+        valueBox)));
+  }
+  zoneRows();
+
+  function pick(id, scroll) {
+    selected = id;
+    list.querySelectorAll('.strategy').forEach((x) => { const on = x.dataset.id === id; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); });
+    explain(); preview();
+    if (scroll) detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  function explain() {
+    const st = meta.strategies.find((x) => x.id === selected);
+    const r = rank[selected];
+    detail.replaceChildren(h('div', { class: 'callout explain' },
+      h('h2', { style: { margin: '0 0 12px' } }, st.label),
+      h('dl', { class: 'kv' },
+        h('dt', {}, 'Best for'), h('dd', {}, st.best_for),
+        h('dt', {}, 'Good'), h('dd', {}, st.pros),
+        h('dt', {}, 'Watch out'), h('dd', {}, st.cons),
+        h('dt', {}, 'Storage it needs'), h('dd', {}, st.storage),
+        r.reasons.length ? [h('dt', {}, 'For your collection'), h('dd', {}, r.reasons.join(' '))] : null)));
+  }
   async function preview() {
     planBox.replaceChildren(spinner('Working out the moves'));
     const plan = await api('/organize/plan?strategy=' + selected);
-    const isCurrent = selected === settings.org_strategy;
-    const name = meta.strategies.find((s) => s.id === selected).label.toLowerCase();
-    planBox.replaceChildren(section(isCurrent ? 'Tidy up' : `Switch to sorting ${name}`,
+    const isCurrent = selected === current;
+    planBox.replaceChildren(section(isCurrent ? 'Tidy up' : `Switch to ${labelOf(selected).toLowerCase()}`,
       actions(plan.moves.length ? h('button', { class: 'btn', onclick: () => window.print() }, 'Print the list') : null,
         h('button', { class: 'btn primary', disabled: !plan.moves.length && isCurrent, onclick: async () => {
           if (plan.moves.length && !confirm(`Record ${plural(plan.moves.length, 'move')}? Then move the pieces by hand using the list.`)) return;
@@ -712,14 +861,15 @@ views.organize = async (root) => {
           toast(isCurrent ? `${plural(r.moves, 'move')} recorded.` : `Switched. ${plural(r.moves, 'move')} recorded.`); await loadMeta(); go('organize');
         } }, isCurrent ? 'Record these moves' : 'Switch to this style')),
       h('p', { class: 'muted', style: { margin: '0 0 14px' } }, plan.moves.length
-        ? `${plural(plan.moves.length, 'lot')} to move. Each group stays in the drawer that already holds most of it.`
-        : 'Everything is already where this style wants it.',
+        ? `${plural(plan.moves.length, 'lot')} to move. Each group stays in the drawer that already holds most of it.${isCurrent ? '' : ' Cabinets with their own style keep it.'}`
+        : 'Everything is already where it belongs.',
       plan.unplaced.length ? ` ${plural(plan.unplaced.length, 'item')} won’t fit; add ${plural(plan.units_needed, 'more drawer')}.` : ''),
       plan.moves.length ? h('table', { class: 'list' }, h('thead', {}, h('tr', {}, h('th', { class: 'num' }, 'Qty'), h('th', {}, 'Piece'), h('th', {}, 'Take from'), h('th', {}, 'Put in'), h('th', {}, 'Label'))),
         h('tbody', {}, plan.moves.map((m) => h('tr', {}, h('td', { class: 'num qty' }, `${m.qty}x`), h('td', {}, h('div', { class: 'itemno' }, [m.color_name, m.name || m.item_no].filter(Boolean).join(' ')), h('div', { class: 'sub2' }, m.item_no)),
-          h('td', { class: 'muted' }, m.from || 'Unsorted'), h('td', {}, h('b', {}, m.to)), h('td', {}, tape(m.key)))))) : null,
+          h('td', { class: 'muted' }, m.from || 'Unsorted'), h('td', {}, h('b', {}, m.to)), h('td', {}, tape(m.key, m.key === 'Damaged' ? 'dmg' : m.key === 'Pinned' ? 'pinned' : '')))))) : null,
       plan.unplaced.length ? h('p', { style: { color: 'var(--red)' } }, 'Needs space: ', [...new Set(plan.unplaced.map((u) => u.key))].join(', ')) : null));
   }
+  explain();
   preview();
 };
 
@@ -893,6 +1043,7 @@ views.claude = async (root) => {
   }
   render();
   box.focus();
+  if (chatState.pending) { box.value = chatState.pending; chatState.pending = null; send(); }
 };
 
 // ---------------------------------------------------------------- settings

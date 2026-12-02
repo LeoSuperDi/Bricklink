@@ -1,4 +1,4 @@
-// BrickVault front end — vanilla JS, no build step.
+// BrickVault front end. Vanilla JS, no build step.
 
 // ---------------------------------------------------------------- helpers
 function h(tag, attrs = {}, ...kids) {
@@ -41,21 +41,25 @@ function toast(msg, err = false) {
 const fail = (e) => toast(e.message || String(e), true);
 
 let meta = { colors: [], strategies: [], currency: 'USD', keys: {} };
+let storageCache = [];
+const loadStorage = async () => { storageCache = await api('/storage'); return storageCache; };
+
 const money = (v, digits) => {
-  if (v == null || Number.isNaN(Number(v))) return '—';
+  if (v == null || Number.isNaN(Number(v))) return '–';
   const n = Number(v);
-  const d = digits ?? (Math.abs(n) < 1 ? 3 : 2);
+  const d = digits ?? (Math.abs(n) < 1 && n !== 0 ? 3 : 2);
   return new Intl.NumberFormat(undefined, { style: 'currency', currency: meta.currency || 'USD', minimumFractionDigits: Math.min(d, 2), maximumFractionDigits: d }).format(n);
 };
-const pct = (v) => (v == null ? '—' : `${v >= 0 ? '+' : ''}${Number(v).toFixed(1)}%`);
+const pct = (v) => (v == null || !Number.isFinite(Number(v)) ? '–' : `${v >= 0 ? '+' : ''}${Number(v).toFixed(1)}%`);
 const colorHex = (id) => meta.colors.find((c) => c.id === Number(id))?.hex;
-const swatch = (item) => (item.color_name ? h('span', { class: 'swatch', style: { background: '#' + (colorHex(item.color_id) || '666') }, title: item.color_name }) : null);
+const swatch = (item) => (item.color_name ? h('span', { class: 'swatch', style: { background: '#' + (colorHex(item.color_id) || 'ccc') }, title: item.color_name }) : null);
 const kindLabel = { part: 'Part', set: 'Set', minifig: 'Minifig', other: 'Other' };
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const DAMAGE_TAGS = ['Scratched', 'Cracked', 'Stress marks', 'Bite marks', 'Yellowed', 'Sun faded', 'Worn print', 'Sticker residue',
-  'Broken clip/stud', 'Missing pieces', 'Box damage', 'Glued', 'Dirty', 'Marker/paint'];
+  'Broken clip or stud', 'Missing pieces', 'Box damage', 'Glued', 'Dirty', 'Marker or paint'];
 
-function spinner(text) { return h('div', { class: 'row muted' }, h('span', { class: 'spinner' }), text || 'Loading…'); }
+function spinner(text) { return h('div', { class: 'row muted' }, h('span', { class: 'spinner' }), text || 'Loading'); }
 
 function img(src, cls = 'thumb') {
   const i = h('img', { class: cls, src: src || '', alt: '', loading: 'lazy' });
@@ -63,27 +67,32 @@ function img(src, cls = 'thumb') {
   return i;
 }
 
-// Simple SVG line chart. series: [{name, color, points:[{x: 'YYYY-MM-DD', y}]}]
+const tape = (text, kind = '') => h('span', { class: 'tape ' + kind }, text);
+
+// Line chart. series: [{name, color, points:[{x:'YYYY-MM-DD', y}]}]
 function lineChart(series, { height = 220 } = {}) {
   const ns = 'http://www.w3.org/2000/svg';
-  const W = 800, H = height, P = { l: 56, r: 12, t: 12, b: 24 };
+  const W = 800, H = height, P = { l: 64, r: 8, t: 10, b: 26 };
   const all = series.flatMap((s) => s.points).filter((p) => p.y != null);
   const wrap = h('div', { class: 'chart' });
-  if (new Set(all.map((p) => p.x)).size < 2) { wrap.append(h('div', { class: 'empty small' }, 'Not enough history yet — values are recorded every time you refresh prices.')); return wrap; }
+  if (new Set(all.map((p) => p.x)).size < 2) {
+    wrap.append(h('p', { class: 'muted small' }, 'A line appears here once values have been checked on two different days. Update values on the Collection value page checks them.'));
+    return wrap;
+  }
   const xs = all.map((p) => new Date(p.x).getTime());
-  const x0 = Math.min(...xs), x1 = Math.max(...xs) || x0 + 1;
+  const x0 = Math.min(...xs), x1 = Math.max(...xs);
   let y0 = Math.min(...all.map((p) => p.y)), y1 = Math.max(...all.map((p) => p.y));
   if (y0 === y1) { y0 -= 1; y1 += 1; }
-  const pad = (y1 - y0) * 0.1; y0 = Math.max(0, y0 - pad); y1 += pad;
+  const pad = (y1 - y0) * 0.12; y0 = Math.max(0, y0 - pad); y1 += pad;
   const sx = (x) => P.l + ((new Date(x).getTime() - x0) / (x1 - x0 || 1)) * (W - P.l - P.r);
   const sy = (y) => H - P.b - ((y - y0) / (y1 - y0)) * (H - P.t - P.b);
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('preserveAspectRatio', 'none');
   const el = (tag, attrs, text) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text) e.textContent = text; svg.append(e); return e; };
-  for (let i = 0; i <= 4; i++) {
-    const y = y0 + ((y1 - y0) * i) / 4;
-    el('line', { x1: P.l, x2: W - P.r, y1: sy(y), y2: sy(y), class: 'axis', 'stroke-dasharray': '2 4' });
-    el('text', { x: P.l - 6, y: sy(y) + 3, 'text-anchor': 'end', class: 'lbl' }, money(y, 0));
+  for (let i = 0; i <= 3; i++) {
+    const y = y0 + ((y1 - y0) * i) / 3;
+    el('line', { x1: P.l, x2: W - P.r, y1: sy(y), y2: sy(y), class: 'axis' });
+    el('text', { x: P.l - 8, y: sy(y) + 4, 'text-anchor': 'end', class: 'lbl' }, money(y, 0));
   }
   el('text', { x: P.l, y: H - 6, class: 'lbl' }, new Date(x0).toLocaleDateString());
   el('text', { x: W - P.r, y: H - 6, 'text-anchor': 'end', class: 'lbl' }, new Date(x1).toLocaleDateString());
@@ -91,55 +100,76 @@ function lineChart(series, { height = 220 } = {}) {
     const pts = s.points.filter((p) => p.y != null).sort((a, b) => new Date(a.x) - new Date(b.x));
     if (!pts.length) continue;
     el('polyline', { points: pts.map((p) => `${sx(p.x)},${sy(p.y)}`).join(' '), fill: 'none', stroke: s.color, 'stroke-width': 2.5, 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' });
-    for (const p of pts) el('circle', { cx: sx(p.x), cy: sy(p.y), r: 3, fill: s.color });
   }
-  wrap.append(svg);
-  wrap.append(h('div', { class: 'row small muted' }, series.map((s) => h('span', { class: 'row', style: { gap: '6px' } }, h('span', { class: 'swatch', style: { background: s.color } }), s.name))));
+  wrap.append(svg, h('div', { class: 'legend' }, series.map((s) => h('span', {}, h('i', { style: { background: s.color } }), s.name))));
   return wrap;
 }
+const VALUE = '#0055bf', PAID = '#a0a5a9';
 
 function viewHead(title, sub, ...actions) {
-  return h('div', { class: 'view-head' }, h('div', {}, h('h1', {}, title), sub ? h('p', {}, sub) : null), h('div', { class: 'row' }, actions));
+  return h('div', { class: 'view-head' }, h('div', {}, h('h1', {}, title), sub ? h('p', {}, sub) : null), actions.filter(Boolean).length ? h('div', { class: 'row' }, actions) : null);
 }
+function section(title, ...rest) {
+  const acts = rest.length && rest[0] instanceof Node && rest[0].dataset?.actions ? rest.shift() : null;
+  return h('section', { class: 'card' }, h('div', { class: 'section-title' }, h('h2', {}, title), acts), rest);
+}
+const actions = (...btns) => { const d = h('div', { class: 'row' }, btns); d.dataset.actions = '1'; return d; };
+const fld = (label, el) => h('label', { class: 'field' }, label, el);
 
 // ---------------------------------------------------------------- side sheet
 function openSheet(content) {
-  const sheet = $('#sheet');
-  sheet.replaceChildren(h('button', { class: 'btn ghost sm close', onclick: closeSheet }, '✕'), content);
+  $('#sheet').replaceChildren(h('button', { class: 'btn ghost sm close', onclick: closeSheet }, 'Close'), content);
   document.body.classList.add('sheet-open');
 }
 function closeSheet() { document.body.classList.remove('sheet-open'); }
 $('#sheet-backdrop').addEventListener('click', closeSheet);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 
-// ---------------------------------------------------------------- put-away callout
-function putawayBox(s, { done = false } = {}) {
-  if (!s) return h('div', { class: 'putaway none' }, h('div', { class: 'lbl' }, 'Where it goes'), h('div', { class: 'why' }, 'Fill in the item to see where it belongs.'));
-  if (!s.unit) {
-    return h('div', { class: 'putaway none' }, h('div', { class: 'lbl' }, 'No space for it'), h('div', { class: 'why' }, s.reason),
-      h('div', { class: 'row', style: { marginTop: '10px' } }, h('a', { class: 'btn sm', href: '#/storage' }, 'Add storage')));
+// ---------------------------------------------------------------- cabinet diagram
+// Draws the cabinet the target lives in, with the destination drawer pulled out.
+function cabinetDiagram(targetId) {
+  const target = storageCache.find((u) => u.id === targetId);
+  if (!target) return null;
+  const siblings = target.parent_id ? storageCache.filter((u) => u.parent_id === target.parent_id && !u.children) : [target];
+  const cls = (u) => 'd' + (u.id === targetId ? ' target' : '') + (u.is_damaged_bin ? ' dmgbin' : (u.pieces || u.slot_key) ? ' used' : '');
+  if (siblings.length === 1) return h('div', { class: 'cab single' }, h('div', { class: cls(target), title: target.name }));
+  const pos = siblings.map((u) => /([A-Z])(\d+)$/.exec(u.name));
+  const cab = h('div', { class: 'cab', 'aria-hidden': 'true' });
+  if (pos.every(Boolean)) {
+    const cols = Math.max(...pos.map((m) => Number(m[2])));
+    cab.style.gridTemplateColumns = `repeat(${cols}, auto)`;
+    siblings.forEach((u, i) => cab.append(h('div', { class: cls(u), title: u.name, style: { gridRow: pos[i][1].charCodeAt(0) - 64, gridColumn: Number(pos[i][2]) } })));
+  } else {
+    cab.style.gridTemplateColumns = `repeat(${Math.min(8, siblings.length)}, auto)`;
+    siblings.forEach((u) => cab.append(h('div', { class: cls(u), title: u.name })));
   }
-  const isDmg = s.action === 'damaged';
-  return h('div', { class: 'putaway' + (isDmg ? ' dmg' : '') + (done ? ' done' : '') },
-    h('div', { class: 'lbl' }, done ? '✓ Put it in' : s.action === 'claim_new' ? 'Put it in (new label)' : 'Put it in'),
-    h('div', { class: 'where' }, s.path),
+  return cab;
+}
+
+function putawayBox(s, { done = false } = {}) {
+  if (!s) return h('div', { class: 'putaway empty' }, h('div', { class: 'where' }, 'Scan or enter a piece to see where it goes.'));
+  if (!s.unit) {
+    return h('div', { class: 'putaway empty' }, h('div', { class: 'where' }, 'No room for it yet'), h('div', { class: 'why' }, s.reason),
+      h('div', {}, h('a', { class: 'btn', href: '#/storage' }, 'Add storage')));
+  }
+  return h('div', { class: 'putaway' + (s.action === 'damaged' ? ' dmg' : '') },
+    h('div', { class: 'where' }, done ? `Put it in ${s.path}` : s.path),
+    cabinetDiagram(s.unit.id),
     h('div', { class: 'why' }, s.reason),
-    s.action === 'claim_new' ? h('div', { class: 'small', style: { marginTop: '6px' } }, '🏷  Label this ', s.unit.type, ': ', h('b', {}, s.key)) : null,
-    s.alternatives?.length ? h('div', { class: 'small muted', style: { marginTop: '6px' } }, 'Also holds this: ', s.alternatives.map((a) => a.path).join(', ')) : null);
+    s.action === 'claim_new' ? h('div', { class: 'newlabel row' }, `Label this ${s.unit.type}`, tape(s.key)) : null,
+    s.alternatives?.length ? h('div', { class: 'small muted' }, `Some are also in ${s.alternatives.map((a) => a.path).join(' and ')}.`) : null);
 }
 
 // ---------------------------------------------------------------- item form
-// Used for scanning, manual add and editing. Calls onChange(item) on every edit.
 function itemForm(item, { onChange, showStorage = false, storage = [] } = {}) {
   const st = { qty: 1, condition: 'used', kind: 'part', damage_tags: [], ...item };
   const emit = () => onChange?.({ ...st });
   const set = (k, v) => { st[k] = v; emit(); };
-  const field = (label, input) => h('label', { class: 'field' }, h('span', {}, label), input);
   const input = (k, type = 'text', extra = {}) => h('input', { type, value: st[k] ?? '', ...extra, oninput: (e) => set(k, type === 'number' ? (e.target.value === '' ? null : Number(e.target.value)) : e.target.value) });
 
-  const colorName = h('span', { class: 'small muted' }, st.color_name || 'No color selected');
-  const colorGrid = h('div', { class: 'color-grid' }, meta.colors.map((c) => {
-    const b = h('button', { type: 'button', title: c.name, style: { background: '#' + c.hex }, class: Number(st.color_id) === c.id ? 'on' : '' });
+  const colorName = h('span', { class: 'small muted' }, st.color_name || 'Pick a color');
+  const colorGrid = h('div', { class: 'color-grid', role: 'radiogroup', 'aria-label': 'Color' }, meta.colors.map((c) => {
+    const b = h('button', { type: 'button', title: c.name, 'aria-label': c.name, style: { background: '#' + c.hex }, class: Number(st.color_id) === c.id ? 'on' : '' });
     b.onclick = () => {
       st.color_id = c.id; st.color_name = c.name; colorName.textContent = c.name;
       colorGrid.querySelectorAll('button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); emit();
@@ -147,10 +177,8 @@ function itemForm(item, { onChange, showStorage = false, storage = [] } = {}) {
     return b;
   }));
 
-  const sevSel = h('select', { onchange: (e) => set('damage_severity', e.target.value) },
-    ['minor', 'moderate', 'severe'].map((s) => h('option', { value: s, selected: (st.damage_severity || 'moderate') === s }, s)));
   const tagChips = h('div', { class: 'row', style: { gap: '6px' } }, DAMAGE_TAGS.map((t) => {
-    const c = h('span', { class: 'chip toggle' + (st.damage_tags?.includes(t) ? ' on' : '') }, t);
+    const c = h('button', { type: 'button', class: 'chip toggle' + (st.damage_tags?.includes(t) ? ' on' : '') }, t);
     c.onclick = () => {
       const tags = new Set(st.damage_tags || []);
       tags.has(t) ? tags.delete(t) : tags.add(t);
@@ -158,164 +186,170 @@ function itemForm(item, { onChange, showStorage = false, storage = [] } = {}) {
     };
     return c;
   }));
-  const dmgBox = h('div', { class: 'col', style: { display: st.damaged ? 'flex' : 'none', padding: '12px', border: '1px solid rgba(229,72,63,.4)', borderRadius: '10px' } },
-    h('div', { class: 'row' }, field('Severity', sevSel)), tagChips,
-    field('Damage notes', h('textarea', { rows: 2, oninput: (e) => set('damage_notes', e.target.value) }, st.damage_notes || '')));
   if (st.damaged && !st.damage_severity) st.damage_severity = 'moderate';
+  const dmgBox = h('div', { class: 'col', style: { display: st.damaged ? 'flex' : 'none', paddingLeft: '14px', borderLeft: '3px solid var(--red)' } },
+    fld('How bad is it?', h('select', { style: { maxWidth: '280px' }, onchange: (e) => set('damage_severity', e.target.value) },
+      [['minor', 'Minor: still fine for builds'], ['moderate', 'Moderate: shows on display'], ['severe', 'Severe: parts only or repair']].map(([v, l]) => h('option', { value: v, selected: (st.damage_severity || 'moderate') === v }, l)))),
+    tagChips,
+    fld('What happened', h('textarea', { rows: 2, placeholder: 'Optional', oninput: (e) => set('damage_notes', e.target.value) }, st.damage_notes || '')));
 
-  const kindSeg = h('div', { class: 'seg' }, ['part', 'set', 'minifig', 'other'].map((k) =>
-    h('button', { type: 'button', class: st.kind === k ? 'on' : '', onclick: (e) => { set('kind', k); e.target.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === e.target)); partOnly.style.display = k === 'part' ? '' : 'none'; } }, kindLabel[k])));
-  const partOnly = h('div', { class: 'col', style: { display: st.kind === 'part' ? '' : 'none' } },
-    h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('span', { class: 'small', style: { fontWeight: 600 } }, 'Color'), colorName), colorGrid);
+  const catField = h('div');
+  const renderCat = () => catField.replaceChildren(st.kind === 'part'
+    ? fld('Category', input('category', 'text', { placeholder: 'Worked out from the name' }))
+    : fld('Theme', input('theme', 'text', { placeholder: 'Star Wars, City' })));
+  renderCat();
+  const partOnly = h('div', { class: 'col', style: { gap: '6px', display: st.kind === 'part' ? '' : 'none' } },
+    h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('span', { class: 'small', style: { fontWeight: 600, color: 'var(--ink-2)' } }, 'Color'), colorName), colorGrid);
+  const kindSeg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Type' }, ['part', 'set', 'minifig', 'other'].map((k) =>
+    h('button', { type: 'button', class: st.kind === k ? 'on' : '', onclick: (e) => {
+      set('kind', k); e.currentTarget.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === e.currentTarget));
+      partOnly.style.display = k === 'part' ? '' : 'none'; renderCat();
+    } }, kindLabel[k])));
 
-  const form = h('div', { class: 'col' },
+  return h('div', { class: 'col' },
     kindSeg,
-    h('div', { class: 'grid2' }, field('Number', input('item_no', 'text', { placeholder: 'e.g. 3001, 10305, sw0001' })), field('Name', input('name'))),
+    h('div', { class: 'grid3', style: { gridTemplateColumns: '1fr 2fr' } }, fld('Number', input('item_no', 'text', { placeholder: '3001, 10305, sw0001' })), fld('Name', input('name'))),
     partOnly,
     h('div', { class: 'grid3' },
-      field('Quantity', input('qty', 'number', { min: 1 })),
-      field('Condition', h('select', { onchange: (e) => set('condition', e.target.value) }, ['used', 'new'].map((c) => h('option', { value: c, selected: st.condition === c }, c === 'new' ? 'New' : 'Used')))),
-      field('Paid (each)', input('purchase_price', 'number', { step: '0.01', min: 0, placeholder: '0.00' }))),
+      fld('How many', input('qty', 'number', { min: 1 })),
+      fld('Condition', h('select', { onchange: (e) => set('condition', e.target.value) }, [['used', 'Used'], ['new', 'New']].map(([v, l]) => h('option', { value: v, selected: st.condition === v }, l)))),
+      fld('Paid each', input('purchase_price', 'number', { step: '0.01', min: 0, placeholder: 'Optional' }))),
     h('div', { class: 'grid3' },
-      field(st.kind === 'part' ? 'Category' : 'Theme', input(st.kind === 'part' ? 'category' : 'theme', 'text', { placeholder: st.kind === 'part' ? 'auto' : 'e.g. Star Wars' })),
-      field('From set', input('from_set', 'text', { placeholder: 'optional' })),
-      field('Tags', h('input', { type: 'text', value: (st.tags || []).join(', '), placeholder: 'comma separated', oninput: (e) => set('tags', e.target.value.split(',').map((x) => x.trim()).filter(Boolean)) }))),
+      catField,
+      fld('From set', input('from_set', 'text', { placeholder: 'Optional' })),
+      fld('Tags', h('input', { type: 'text', value: (st.tags || []).join(', '), placeholder: 'Separate with commas', oninput: (e) => set('tags', e.target.value.split(',').map((x) => x.trim()).filter(Boolean)) }))),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: st.damaged, onchange: (e) => { set('damaged', e.target.checked); if (e.target.checked && !st.damage_severity) st.damage_severity = 'moderate'; dmgBox.style.display = e.target.checked ? 'flex' : 'none'; } }),
-      h('span', {}, h('b', {}, 'Damaged'), h('span', { class: 'muted' }, ' — scratches, cracks, bite marks, yellowing…'))),
+      h('span', {}, h('b', {}, 'Damaged'), h('span', { class: 'muted' }, ', for example scratched, cracked, chewed or yellowed'))),
     dmgBox,
-    showStorage ? field('Storage location', h('select', { onchange: (e) => set('storage_id', e.target.value ? Number(e.target.value) : null) },
+    showStorage ? fld('Stored in', h('select', { onchange: (e) => set('storage_id', e.target.value ? Number(e.target.value) : null) },
       h('option', { value: '' }, 'Unsorted'), storage.filter((u) => !u.children).map((u) => h('option', { value: u.id, selected: st.storage_id === u.id }, u.path + (u.slot_key ? ` (${u.slot_key})` : ''))))) : null,
-    field('Notes', h('textarea', { rows: 2, oninput: (e) => set('notes', e.target.value) }, st.notes || '')));
-  form.getItem = () => ({ ...st });
-  form.patch = (p) => { Object.assign(st, p); };
-  return form;
+    fld('Notes', h('textarea', { rows: 2, placeholder: 'Optional', oninput: (e) => set('notes', e.target.value) }, st.notes || '')));
 }
 
 // ================================================================ VIEWS
 const views = {};
 
-// ---------------------------------------------------------------- dashboard
+// ---------------------------------------------------------------- overview
 views.dashboard = async (root) => {
-  root.append(viewHead('Dashboard', 'Your collection at a glance.', h('a', { class: 'btn primary', href: '#/scan' }, '⌖  Scan a piece')));
-  const [p, activity] = await Promise.all([api('/portfolio'), api('/activity')]);
+  const [p, activity, storage] = await Promise.all([api('/portfolio'), api('/activity'), loadStorage()]);
   const s = p.summary;
-  root.append(h('div', { class: 'stats' },
-    stat('Collection value', money(s.value), s.cost ? h('span', { class: s.gain >= 0 ? 'pos' : 'neg' }, `${money(s.gain)} (${pct((s.gain / s.cost) * 100)})`) : 'add purchase prices to see gain'),
-    stat('Paid', money(s.cost)),
-    stat('Lots / pieces', `${s.lots} / ${s.pieces}`),
-    stat('Damaged', p.damaged.lots, `${p.damaged.qty} pieces`),
-    stat('Unsorted', s.unsorted, s.unsorted ? h('a', { href: '#/organize' }, 'put them away →') : 'everything has a home'),
-  ));
-  const grid = h('div', { class: 'grid2' });
-  grid.append(h('div', { class: 'card' }, h('h2', {}, 'Value over time'), lineChart([
-    { name: 'Value', color: '#f2cd37', points: p.snapshots.map((x) => ({ x: x.date, y: x.total_value })) },
-    { name: 'Paid', color: '#4c8dff', points: p.snapshots.map((x) => ({ x: x.date, y: x.total_cost })) },
-  ])));
-  grid.append(h('div', { class: 'card' }, h('h2', {}, 'Recent activity'),
-    activity.length ? h('div', { class: 'col', style: { gap: '6px', maxHeight: '260px', overflowY: 'auto' } }, activity.slice(0, 30).map((a) =>
-      h('div', { class: 'row small', style: { justifyContent: 'space-between', flexWrap: 'nowrap' } }, h('span', {}, h('span', { class: 'chip' }, a.action), ' ', a.detail), h('span', { class: 'muted', style: { whiteSpace: 'nowrap' } }, new Date(a.at + 'Z').toLocaleString()))))
-      : h('div', { class: 'empty' }, h('div', { class: 'big' }, '🧱'), 'Nothing yet. Set up your storage, then scan your first piece.')));
-  root.append(grid);
-  if (!meta.keys.anthropic || (!meta.keys.brickeconomy && !meta.keys.bricklink)) {
-    root.append(h('div', { class: 'card', style: { marginTop: '16px' } }, h('h2', {}, 'Finish setup'),
-      h('div', { class: 'col small' },
-        !meta.keys.anthropic ? h('div', {}, '✦ Add an Anthropic key to use Ask Claude and photo damage checks.') : null,
-        !meta.keys.brickeconomy ? h('div', {}, '↗ Add a BrickEconomy key for set & minifig values, growth and retirement data.') : null,
-        !meta.keys.bricklink ? h('div', {}, '$ Add BrickLink API keys for part prices (price guide).') : null,
-        !meta.keys.rebrickable ? h('div', {}, '⌕ Add a Rebrickable key for part categories, set part lists, part-outs and build checks.') : null,
-        h('div', {}, h('a', { class: 'btn sm', href: '#/settings' }, 'Open Settings')))));
+  const leaves = storage.filter((u) => !u.children);
+  const usedUnits = leaves.filter((u) => u.pieces > 0).length;
+  root.append(viewHead('Overview', null, h('a', { class: 'btn primary', href: '#/scan' }, 'Scan a piece')));
+
+  if (!s.lots) {
+    root.append(h('p', { class: 'lede' }, storage.length
+      ? 'Your storage is set up. Scan your first piece and BrickVault will tell you which drawer it goes in.'
+      : 'Start by adding the drawers, bins and boxes you own. Then every piece you scan gets a place.'),
+    h('div', { class: 'row' }, storage.length ? h('a', { class: 'btn primary', href: '#/scan' }, 'Scan your first piece') : h('a', { class: 'btn primary', href: '#/storage' }, 'Set up storage')));
+    return;
   }
+  root.append(h('p', { class: 'lede' }, 'You have ', h('b', {}, plural(s.pieces, 'piece')), ` in ${plural(s.lots, 'lot')}, spread over ${plural(usedUnits, 'drawer')}.`,
+    s.value ? [' It’s worth ', h('b', {}, money(s.value)), s.cost ? `, and you paid ${money(s.cost)}.` : '.'] : null));
+
+  const todo = [];
+  if (s.unsorted) todo.push([`${plural(s.unsorted, 'item')} without a place`, h('a', { class: 'btn sm', href: '#/organize' }, 'Put them away')]);
+  if (p.damaged.lots) todo.push([`${plural(p.damaged.lots, 'damaged lot')}, ${plural(p.damaged.qty, 'piece')}`, h('a', { class: 'btn sm', href: '#/inventory?damaged=1' }, 'Review')]);
+  for (const u of leaves.filter((x) => x.capacity && x.pieces / x.capacity >= 0.85)) todo.push([`${u.path} is ${Math.round((u.pieces / u.capacity) * 100)}% full`, h('a', { class: 'btn sm', href: `#/storage?hl=${u.id}` }, 'Show')]);
+  if (!meta.keys.brickeconomy && !meta.keys.bricklink) todo.push(['Connect BrickEconomy or BrickLink to see what things are worth', h('a', { class: 'btn sm', href: '#/settings' }, 'Settings')]);
+  if (!meta.keys.anthropic) todo.push(['Connect Claude to ask questions and check photos for damage', h('a', { class: 'btn sm', href: '#/settings' }, 'Settings')]);
+
+  root.append(h('div', { class: 'grid2' },
+    section('Needs attention', todo.length ? h('ul', { class: 'todo' }, todo.map(([t, a]) => h('li', {}, h('span', {}, t), a))) : h('p', { class: 'muted' }, 'Nothing. Everything has a place.')),
+    section('Recent changes', h('ul', { class: 'activity' }, activity.slice(0, 9).map((a) => h('li', {}, h('span', {}, a.detail), h('time', {}, new Date(a.at + 'Z').toLocaleDateString())))))));
+  root.append(section('Value over time', lineChart([
+    { name: 'Worth', color: VALUE, points: p.snapshots.map((x) => ({ x: x.date, y: x.total_value })) },
+    { name: 'Paid', color: PAID, points: p.snapshots.map((x) => ({ x: x.date, y: x.total_cost })) }])));
 };
-function stat(label, value, sub) {
-  return h('div', { class: 'stat' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, value), sub != null ? h('div', { class: 'sub muted' }, sub) : null);
-}
 
 // ---------------------------------------------------------------- scan & add
-const scanState = { mode: 'all', file: null, previewUrl: null, result: null, chosen: null, analysis: null, lastAdded: null };
+const scanState = { mode: 'all', file: null, previewUrl: null, result: null, chosen: null };
 let cameraStream = null;
 function stopCamera() { cameraStream?.getTracks().forEach((t) => t.stop()); cameraStream = null; }
 
 views.scan = async (root) => {
-  root.append(viewHead('Scan & Add', 'Snap or drop a photo — Brickognize identifies it, BrickVault tells you which drawer it goes in.'));
-  const left = h('div', { class: 'col' });
-  const right = h('div', { class: 'col' });
-  root.append(h('div', { class: 'grid2', style: { alignItems: 'start' } }, left, right));
+  await loadStorage();
+  root.append(viewHead('Scan & add'));
+  const step = (n, title, ...body) => {
+    const num = h('div', { class: 'step-n' }, n);
+    const el = h('div', { class: 'step' }, num, h('div', { class: 'step-body' }, h('h2', {}, title), body));
+    el.dim = (on) => num.classList.toggle('dim', on);
+    return el;
+  };
 
-  // Capture panel
-  const modeSeg = h('div', { class: 'seg' }, [['all', 'Anything'], ['parts', 'Parts'], ['sets', 'Sets'], ['minifigs', 'Minifigs']].map(([m, l]) =>
-    h('button', { class: scanState.mode === m ? 'on' : '', onclick: (e) => { scanState.mode = m; e.target.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === e.target)); } }, l)));
+  // Step 1
+  const modeSeg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'What is it' }, [['all', 'Anything'], ['parts', 'Part'], ['sets', 'Set'], ['minifigs', 'Minifig']].map(([m, l]) =>
+    h('button', { class: scanState.mode === m ? 'on' : '', onclick: (e) => { scanState.mode = m; e.currentTarget.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === e.currentTarget)); } }, l)));
   const fileIn = h('input', { type: 'file', accept: 'image/*', style: { display: 'none' }, onchange: (e) => e.target.files[0] && identify(e.target.files[0]) });
-  const drop = h('div', { class: 'drop', onclick: () => fileIn.click() },
-    h('div', { class: 'big' }, '📷'), h('div', {}, h('b', {}, 'Drop a photo here'), ' or click to choose'),
-    h('div', { class: 'small muted', style: { marginTop: '4px' } }, 'One item per photo works best, on a plain background. ⌘V pastes from clipboard.'));
+  const drop = h('div', { class: 'drop', role: 'button', tabindex: 0, onclick: () => fileIn.click(), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') fileIn.click(); } },
+    h('b', {}, 'Drop a photo here, or click to choose one'),
+    h('p', { class: 'small muted', style: { margin: '6px 0 0' } }, 'One piece per photo on a plain background works best. You can also paste a photo with Command V.'));
   drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
   drop.ondragleave = () => drop.classList.remove('over');
   drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) identify(f); };
   const camBox = h('div');
-  const camBtn = h('button', { class: 'btn', onclick: () => (cameraStream ? (stopCamera(), renderCam()) : startCam()) }, '🎥  Use webcam');
-  left.append(h('div', { class: 'card col' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, modeSeg, camBtn), camBox, drop, fileIn));
+  const camBtn = h('button', { class: 'btn', onclick: () => (cameraStream ? (stopCamera(), renderCam()) : startCam()) }, 'Use the webcam');
+  const results = h('div', { class: 'col' });
+  const manualIn = h('input', { type: 'text', id: 'manualNo', placeholder: '3001, 10305, sw0001, or a name', onkeydown: (e) => { if (e.key === 'Enter') manualAdd(); } });
+  const manualOut = h('div');
+  const s1 = step('1', 'Show it', h('div', { class: 'col' },
+    h('div', { class: 'row', style: { justifyContent: 'space-between' } }, modeSeg, camBtn), camBox, drop, fileIn, results,
+    h('div', { class: 'col', style: { gap: '6px', marginTop: '6px' } }, h('label', { class: 'field', for: 'manualNo' }, 'Or type a number'),
+      h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, manualIn, h('button', { class: 'btn', onclick: manualAdd }, 'Look up')), manualOut)));
+
+  // Steps 2 and 3
+  const formHolder = h('div', { class: 'callout' });
+  const putaway = h('div');
+  const addBtn = h('button', { class: 'btn primary', disabled: true }, 'Add to inventory');
+  const s2 = step('2', 'Check it', formHolder);
+  const s3 = step('3', 'Put it away', h('div', { class: 'col' }, putaway, h('div', { class: 'row' }, addBtn, h('button', { class: 'btn ghost', onclick: () => reset() }, 'Start over'))));
+  root.append(h('div', { class: 'steps' }, s1, s2, s3));
 
   async function startCam() {
-    try {
-      cameraStream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 960 } } });
-      renderCam();
-    } catch (e) { toast('Camera unavailable: ' + e.message, true); }
+    try { cameraStream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 960 } } }); renderCam(); }
+    catch (e) { toast(`The webcam isn't available: ${e.message}`, true); }
   }
   function renderCam() {
-    camBtn.textContent = cameraStream ? '■  Stop webcam' : '🎥  Use webcam';
+    camBtn.textContent = cameraStream ? 'Turn off the webcam' : 'Use the webcam';
     if (!cameraStream) { camBox.replaceChildren(); return; }
     const video = h('video', { autoplay: true, playsinline: true, muted: true });
     video.srcObject = cameraStream;
-    const shoot = h('button', { class: 'btn primary shutter', onclick: async () => {
+    const shoot = h('button', { class: 'btn primary shutter', onclick: () => {
       const c = h('canvas'); c.width = video.videoWidth; c.height = video.videoHeight;
       c.getContext('2d').drawImage(video, 0, 0);
       c.toBlob((b) => identify(new File([b], 'webcam.jpg', { type: 'image/jpeg' })), 'image/jpeg', 0.92);
-    } }, '● Capture');
+    } }, 'Take photo');
     camBox.replaceChildren(h('div', { class: 'camera' }, video, shoot));
   }
   renderCam();
 
-  const results = h('div', { class: 'col' });
-  left.append(results);
-
-  // Manual entry
-  const manual = h('div', { class: 'card col' }, h('h2', {}, 'Or add by number'),
-    h('div', { class: 'row', style: { flexWrap: 'nowrap' } },
-      h('input', { type: 'text', id: 'manualNo', placeholder: 'Part / set / minifig number, or search text', onkeydown: (e) => { if (e.key === 'Enter') manualAdd(); } }),
-      h('button', { class: 'btn', onclick: manualAdd }, 'Use')),
-    h('div', { id: 'manualResults' }));
-  left.append(manual);
-
   async function manualAdd() {
-    const q = $('#manualNo').value.trim();
+    const q = manualIn.value.trim();
     if (!q) return;
-    const out = $('#manualResults');
     const looksLikeNumber = /^[a-z]{0,4}\d[\w-]*$/i.test(q);
     if (looksLikeNumber || !meta.keys.rebrickable) {
-      const kind = /^\d{4,6}(-\d+)?$/.test(q) && q.length >= 5 ? 'set' : /^[a-z]{2,4}\d{3,4}/i.test(q) ? 'minifig' : 'part';
+      const kind = /^\d{5,6}(-\d+)?$/.test(q) ? 'set' : /^[a-z]{2,4}\d{3,4}/i.test(q) ? 'minifig' : 'part';
       choose({ kind, item_no: q, name: '' });
-      out.replaceChildren(spinner('Looking it up…'));
+      manualOut.replaceChildren(spinner('Looking it up'));
       try {
         const r = await api(`/lookup/${kind}/${encodeURIComponent(q)}`);
         if (r.name) choose({ kind, item_no: q, name: r.name, image_url: r.image_url, category: r.category, theme: r.theme });
-        out.replaceChildren(h('div', { class: 'small muted' }, r.name ? `Found: ${r.name}` : `Guessed "${kindLabel[kind]}" — type the name and change the type if that's wrong.`));
-      } catch { out.replaceChildren(h('div', { class: 'small muted' }, `Guessed "${kindLabel[kind]}" — type the name and change the type if that's wrong.`)); }
+        manualOut.replaceChildren(h('p', { class: 'small muted', style: { margin: 0 } }, r.name ? `Found ${r.name}.` : `Not found offline, so it’s treated as a ${kind}. Type its name in step 2.`));
+      } catch { manualOut.replaceChildren(h('p', { class: 'small muted', style: { margin: 0 } }, `Treated as a ${kind}. Type its name in step 2.`)); }
       return;
     }
-    out.replaceChildren(spinner('Searching Rebrickable…'));
+    manualOut.replaceChildren(spinner('Searching Rebrickable'));
     try {
       const found = await api(`/search?q=${encodeURIComponent(q)}&kind=part`);
-      out.replaceChildren(found.length ? h('div', { class: 'candidates' }, found.map((f) => candCard(f))) : h('div', { class: 'muted small' }, 'No matches.'));
-    } catch (e) { out.replaceChildren(h('div', { class: 'small', style: { color: 'var(--red)' } }, e.message)); }
+      manualOut.replaceChildren(found.length ? h('div', { class: 'candidates' }, found.map((f) => candCard(f))) : h('p', { class: 'muted small' }, 'Nothing matched that name.'));
+    } catch (e) { manualOut.replaceChildren(h('p', { class: 'small', style: { color: 'var(--red)' } }, e.message)); }
   }
 
   function candCard(c, best) {
-    const el = h('div', { class: 'cand' + (scanState.chosen?.item_no === c.item_no ? ' on' : '') },
+    const el = h('button', { type: 'button', class: 'cand' + (best ? ' on' : '') },
       img(c.image_url, ''), h('div', { class: 'no' }, c.item_no), h('div', { class: 'nm' }, c.name),
-      c.score != null ? h('div', { class: 'score' }, h('i', { style: { width: Math.round(c.score * 100) + '%' } })) : null,
-      c.score != null ? h('div', { class: 'small muted' }, `${Math.round(c.score * 100)}% · ${kindLabel[c.kind]}`) : null);
+      c.score != null ? h('div', { class: 'conf' }, h('b', {}, `${Math.round(c.score * 100)}%`), ' match') : null);
     el.onclick = () => { document.querySelectorAll('.cand').forEach((x) => x.classList.remove('on')); el.classList.add('on'); choose(c); };
-    if (best) el.classList.add('on');
     return el;
   }
 
@@ -323,78 +357,71 @@ views.scan = async (root) => {
     scanState.file = file;
     if (scanState.previewUrl) URL.revokeObjectURL(scanState.previewUrl);
     scanState.previewUrl = URL.createObjectURL(file);
-    scanState.analysis = null;
-    results.replaceChildren(h('div', { class: 'card col' }, h('img', { class: 'preview-img', src: scanState.previewUrl }), spinner('Identifying with Brickognize…')));
+    results.replaceChildren(h('img', { class: 'preview-img', src: scanState.previewUrl, alt: 'Your photo' }), spinner('Identifying with Brickognize'));
     const fd = new FormData(); fd.append('image', file); fd.append('mode', scanState.mode);
     try {
       scanState.result = await api('/identify', { method: 'POST', body: fd });
       renderResults();
       if (scanState.result.items[0]) choose(scanState.result.items[0]);
     } catch (e) {
-      results.replaceChildren(h('div', { class: 'card col' }, h('img', { class: 'preview-img', src: scanState.previewUrl }),
-        h('div', { style: { color: 'var(--red)' } }, e.message),
-        meta.keys.anthropic ? h('button', { class: 'btn', onclick: () => claudeCheck(true) }, '✦ Try identifying with Claude instead') : null));
+      results.replaceChildren(h('img', { class: 'preview-img', src: scanState.previewUrl, alt: '' }),
+        h('p', { style: { color: 'var(--red)', margin: 0 } }, e.message),
+        meta.keys.anthropic ? h('div', {}, h('button', { class: 'btn', onclick: () => claudeCheck(true) }, 'Ask Claude what it is')) : null);
     }
   }
 
   function renderResults() {
     const r = scanState.result;
-    results.replaceChildren(h('div', { class: 'card col' },
+    const claudeOut = h('div');
+    results.replaceChildren(
       h('div', { class: 'row', style: { alignItems: 'flex-start', flexWrap: 'nowrap' } },
-        h('img', { class: 'preview-img', src: scanState.previewUrl, style: { maxWidth: '45%', margin: 0 } }),
-        h('div', { class: 'col grow' }, h('h3', {}, r.items.length ? 'Best matches' : 'No match found'),
-          h('div', { class: 'small muted' }, r.items.length ? 'Pick the right one. Brickognize can\'t see color reliably — set it in the form.' : 'Try another angle or add by number.'),
-          meta.keys.anthropic ? h('button', { class: 'btn sm', onclick: () => claudeCheck(false) }, '✦ Check color & damage with Claude') : null,
-          h('div', { id: 'claudeOut' }))),
-      h('div', { class: 'candidates' }, r.items.slice(0, 8).map((c, i) => candCard(c, i === 0)))));
+        h('img', { class: 'preview-img', src: scanState.previewUrl, alt: 'Your photo', style: { maxWidth: '42%' } }),
+        h('div', { class: 'col grow', style: { gap: '8px' } },
+          h('h3', { style: { margin: 0 } }, r.items.length ? 'Pick the right match' : 'No match'),
+          h('p', { class: 'small muted', style: { margin: 0 } }, r.items.length ? 'Brickognize can’t judge color from a photo, so set it in step 2.' : 'Try another angle, or type the number below.'),
+          meta.keys.anthropic ? h('div', {}, h('button', { class: 'btn sm', onclick: () => claudeCheck(false, claudeOut) }, 'Check color and damage with Claude')) : null,
+          claudeOut)),
+      h('div', { class: 'candidates' }, r.items.slice(0, 8).map((c, i) => candCard(c, i === 0))));
   }
 
-  async function claudeCheck(identifyToo) {
+  async function claudeCheck(identifyToo, out = results) {
     if (!scanState.file) return;
-    const out = $('#claudeOut') || results;
     const holder = h('div'); out.append(holder);
-    holder.replaceChildren(spinner('Claude is looking…'));
+    holder.replaceChildren(spinner('Claude is looking at the photo'));
     const fd = new FormData(); fd.append('image', scanState.file);
     if (scanState.chosen) fd.append('hint', `Identified as ${scanState.chosen.item_no} ${scanState.chosen.name || ''}`);
     try {
       const a = await api('/analyze', { method: 'POST', body: fd });
-      scanState.analysis = a;
-      holder.replaceChildren(h('div', { class: 'col small', style: { gap: '4px' } },
-        h('div', {}, h('b', {}, a.identification), ` (${a.confidence} confidence)`),
+      holder.replaceChildren(h('div', { class: 'small col', style: { gap: '4px' } },
+        h('div', {}, h('b', {}, a.identification), `, ${a.confidence} confidence`),
         a.color_name ? h('div', {}, 'Color: ', h('b', {}, a.color_name)) : null,
-        a.damaged ? h('div', {}, h('span', { class: 'chip dmg' }, `Damage: ${a.severity}`), ' ', a.damage_tags.join(', '), a.damage_notes ? ` — ${a.damage_notes}` : '') : h('div', {}, h('span', { class: 'chip ok' }, 'No visible damage'))));
+        a.damaged ? h('div', {}, h('span', { class: 'chip dmg' }, `${a.severity} damage`), ' ', [a.damage_tags.join(', '), a.damage_notes].filter(Boolean).join('. ')) : h('div', {}, h('span', { class: 'chip ok' }, 'No visible damage'))));
       const patch = {};
       const c = meta.colors.find((x) => x.name.toLowerCase() === (a.color_name || '').toLowerCase());
       if (c) { patch.color_id = c.id; patch.color_name = c.name; }
       if (a.damaged) Object.assign(patch, { damaged: true, damage_severity: a.severity === 'none' ? 'minor' : a.severity, damage_tags: a.damage_tags, damage_notes: a.damage_notes });
       if (a.condition_guess === 'new') patch.condition = 'new';
-      if (identifyToo || !scanState.chosen) {
-        choose({ kind: a.kind_guess === 'unknown' ? 'part' : a.kind_guess, item_no: a.item_no_guess || '', name: a.identification, ...patch });
-      } else choose({ ...scanState.chosen, ...patch });
-    } catch (e) { holder.replaceChildren(h('div', { class: 'small', style: { color: 'var(--red)' } }, e.message)); }
+      if (identifyToo || !scanState.chosen) choose({ kind: a.kind_guess === 'unknown' ? 'part' : a.kind_guess, item_no: a.item_no_guess || '', name: a.identification, ...patch });
+      else choose({ ...scanState.chosen, ...patch });
+    } catch (e) { holder.replaceChildren(h('p', { class: 'small', style: { color: 'var(--red)' } }, e.message)); }
   }
 
-  // Right side: the form + put-away callout
   let current = null;
   let suggestTimer = null;
-  const putaway = h('div');
-  const formHolder = h('div');
-  const addBtn = h('button', { class: 'btn primary', onclick: addItem, disabled: true }, 'Add & put away');
-  right.append(h('div', { class: 'card col' }, h('h2', {}, 'Item'), formHolder, h('hr'), putaway, h('div', { class: 'row' }, addBtn, h('button', { class: 'btn ghost', onclick: reset }, 'Clear'))));
-
   function choose(c) {
     scanState.chosen = c;
     const base = { kind: c.kind || 'part', item_no: c.item_no, name: c.name, image_url: c.image_url, category: c.kind === 'part' ? c.category : undefined, theme: c.theme, source: scanState.result ? 'brickognize' : 'manual' };
     for (const k of ['color_id', 'color_name', 'damaged', 'damage_severity', 'damage_tags', 'damage_notes', 'condition']) if (c[k] !== undefined) base[k] = c[k];
-    // Keep what the user already typed for qty/price/condition.
     if (current) for (const k of ['qty', 'purchase_price', 'from_set', 'tags', 'notes', ...(c.color_id === undefined ? ['color_id', 'color_name'] : []), ...(c.condition === undefined ? ['condition'] : [])]) if (current[k] != null) base[k] = current[k];
     current = base;
     formHolder.replaceChildren(itemForm(base, { onChange: (it) => { current = it; refreshSuggestion(); } }));
+    s2.dim(false);
     refreshSuggestion(true);
   }
   function refreshSuggestion(now) {
     clearTimeout(suggestTimer);
     addBtn.disabled = !current?.item_no;
+    s3.dim(!current?.item_no);
     if (!current?.item_no) { putaway.replaceChildren(putawayBox(null)); return; }
     suggestTimer = setTimeout(async () => {
       try { putaway.replaceChildren(putawayBox(await api('/suggest', { method: 'POST', body: current }))); } catch (e) { fail(e); }
@@ -405,25 +432,30 @@ views.scan = async (root) => {
     addBtn.disabled = true;
     try {
       const r = await api('/items', { method: 'POST', body: current });
-      putaway.replaceChildren(putawayBox(r.suggestion || { unit: r.item.storage_id ? { type: 'spot' } : null, path: r.item.location, reason: 'Saved.' }, { done: true }));
-      scanState.lastAdded = r.item;
-      toast(`${r.merged ? 'Added to existing lot' : 'Added'}: ${r.item.qty}× ${r.item.item_no} → ${r.item.location || 'Unsorted'}`);
+      await loadStorage();
+      putaway.replaceChildren(r.suggestion ? putawayBox(r.suggestion, { done: true }) : h('div', { class: 'putaway' }, h('div', { class: 'where' }, r.item.location ? `Put it in ${r.item.location}` : 'Added. It has no place yet.')));
+      toast(`Added ${r.item.qty}x ${r.item.name || r.item.item_no}${r.merged ? ' to the lot you already have' : ''}.`);
       current = null; scanState.chosen = null;
-      formHolder.replaceChildren(h('div', { class: 'col' },
-        h('div', { class: 'row' }, img(r.item.image_url, 'thumb lg'), h('div', {}, h('b', {}, r.item.item_no), h('div', { class: 'muted' }, r.item.name), r.value?.unit_value != null ? h('div', { class: 'small' }, 'Value: ', money(r.value.unit_value), ' each') : null)),
-        h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => { reset(); fileIn.click(); } }, 'Scan next'), h('button', { class: 'btn', onclick: () => openItem(r.item.id) }, 'Edit'))));
+      formHolder.replaceChildren(h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, img(r.item.image_url, 'thumb lg'),
+        h('div', { class: 'col', style: { gap: '2px' } }, h('div', { class: 'qty', style: { fontSize: '22px' } }, `${r.item.qty}x`), h('b', {}, r.item.name || r.item.item_no),
+          h('span', { class: 'small muted' }, r.item.item_no, r.item.color_name ? `, ${r.item.color_name}` : ''),
+          r.value?.unit_value != null ? h('span', { class: 'small' }, `Worth ${money(r.value.unit_value)} each`) : null)));
+      addBtn.textContent = 'Scan the next piece';
+      addBtn.disabled = false;
+      addBtn.onclick = () => { reset(); manualIn.focus(); };
     } catch (e) { fail(e); addBtn.disabled = false; }
   }
   function reset() {
-    current = null; scanState.chosen = null; scanState.result = null; scanState.file = null; scanState.analysis = null;
-    results.replaceChildren(); putaway.replaceChildren(putawayBox(null)); addBtn.disabled = true;
-    formHolder.replaceChildren(h('div', { class: 'muted small' }, 'Scan something or enter a number to start.'));
+    current = null; scanState.chosen = null; scanState.result = null; scanState.file = null;
+    addBtn.onclick = addItem; addBtn.textContent = 'Add to inventory';
+    results.replaceChildren(); manualOut.replaceChildren(); manualIn.value = '';
+    formHolder.replaceChildren(h('p', { class: 'muted', style: { margin: 0 } }, 'The piece you show shows up here. Set its color, count and condition.'));
+    s2.dim(true); refreshSuggestion(true);
   }
-  formHolder.append(h('div', { class: 'muted small' }, 'Scan something or enter a number to start.'));
-  putaway.append(putawayBox(null));
+  reset();
 
   const onPaste = (e) => {
-    if (location.hash !== '#/scan') return document.removeEventListener('paste', onPaste);
+    if (!location.hash.startsWith('#/scan')) return document.removeEventListener('paste', onPaste);
     const f = [...(e.clipboardData?.files || [])].find((x) => x.type.startsWith('image/'));
     if (f) identify(f);
   };
@@ -432,178 +464,189 @@ views.scan = async (root) => {
 
 // ---------------------------------------------------------------- inventory
 const invState = { q: '', kind: '', damaged: false, unsorted: false, sort: 'recent' };
-views.inventory = async (root) => {
-  root.append(viewHead('Inventory', 'Everything you own, and where it lives.',
+views.inventory = async (root, params) => {
+  if (params.get('damaged')) invState.damaged = true;
+  root.append(viewHead('Inventory', null,
     h('a', { class: 'btn', href: '/api/export.csv', download: true }, 'Export CSV'),
-    h('a', { class: 'btn primary', href: '#/scan' }, '+ Add')));
+    h('a', { class: 'btn primary', href: '#/scan' }, 'Add a piece')));
   const list = h('div');
   const load = async () => {
     const qs = new URLSearchParams({ q: invState.q, kind: invState.kind, sort: invState.sort, ...(invState.damaged ? { damaged: '1' } : {}), ...(invState.unsorted ? { unsorted: '1' } : {}) });
     const rows = await api('/items?' + qs);
-    if (!rows.length) { list.replaceChildren(h('div', { class: 'empty' }, h('div', { class: 'big' }, '🔍'), 'No items match.')); return; }
+    if (!rows.length) {
+      list.replaceChildren(h('div', { class: 'empty' }, invState.q || invState.kind || invState.damaged || invState.unsorted
+        ? h('p', {}, 'Nothing matches these filters.')
+        : [h('h2', {}, 'Your inventory is empty'), h('p', {}, 'Scan a piece or type its number to add it.'), h('a', { class: 'btn primary', href: '#/scan' }, 'Scan a piece')]));
+      return;
+    }
     const total = rows.reduce((a, r) => a + (r.current_value || 0) * r.qty, 0);
-    list.replaceChildren(h('div', { class: 'small muted', style: { margin: '0 0 8px' } }, `${rows.length} lots · ${rows.reduce((a, r) => a + r.qty, 0)} pieces · ${money(total)}`),
+    list.replaceChildren(h('p', { class: 'small muted', style: { margin: '0 0 6px' } }, `${plural(rows.length, 'lot')}, ${plural(rows.reduce((a, r) => a + r.qty, 0), 'piece')}, worth ${money(total)}`),
       h('table', { class: 'list' },
-        h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Item'), h('th', {}, 'Color'), h('th', { class: 'num' }, 'Qty'), h('th', {}, 'Condition'), h('th', {}, 'Location'), h('th', { class: 'num' }, 'Value'))),
-        h('tbody', {}, rows.map((r) => h('tr', { class: 'click', onclick: () => openItem(r.id, load) },
+        h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'Qty'), h('th', {}, 'Item'), h('th', {}, 'Color'), h('th', {}, 'Condition'), h('th', {}, 'Stored in'), h('th', { class: 'num' }, 'Value'))),
+        h('tbody', {}, rows.map((r) => h('tr', { class: 'click', tabindex: 0, onclick: () => openItem(r.id, load), onkeydown: (e) => { if (e.key === 'Enter') openItem(r.id, load); } },
           h('td', {}, img(r.image_url)),
-          h('td', {}, h('b', {}, r.item_no), ' ', h('span', { class: 'muted small' }, kindLabel[r.kind]), h('div', { class: 'small muted' }, r.name || '')),
-          h('td', {}, h('span', { class: 'row', style: { gap: '6px', flexWrap: 'nowrap' } }, swatch(r), r.color_name || '')),
-          h('td', { class: 'num' }, r.qty),
-          h('td', {}, h('span', { class: 'chip' }, r.condition), ' ', r.damaged ? h('span', { class: 'chip dmg', title: (r.damage_tags || []).join(', ') }, `damaged · ${r.damage_severity || ''}`) : null),
+          h('td', { class: 'num qty' }, `${r.qty}x`),
+          h('td', {}, h('div', { class: 'itemno' }, r.name || r.item_no), h('div', { class: 'sub2' }, r.kind === 'part' ? r.item_no : `${kindLabel[r.kind]} ${r.item_no}`)),
+          h('td', {}, h('span', { class: 'row', style: { gap: '7px', flexWrap: 'nowrap' } }, swatch(r), r.color_name || '')),
+          h('td', {}, r.condition === 'new' ? 'New' : 'Used', r.damaged ? [' ', h('span', { class: 'chip dmg', title: (r.damage_tags || []).join(', ') }, `${r.damage_severity || ''} damage`)] : null),
           h('td', {}, r.location || h('span', { class: 'chip warn' }, 'Unsorted')),
-          h('td', { class: 'num' }, r.current_value != null ? money(r.current_value * r.qty) : '—'))))));
+          h('td', { class: 'num' }, r.current_value != null ? money(r.current_value * r.qty) : '–'))))));
   };
   let t;
-  root.append(h('div', { class: 'card' },
-    h('div', { class: 'row', style: { marginBottom: '14px' } },
-      h('input', { type: 'search', placeholder: 'Search number, name, color, category, tag…', value: invState.q, style: { maxWidth: '360px' }, oninput: (e) => { invState.q = e.target.value; clearTimeout(t); t = setTimeout(load, 200); } }),
-      h('select', { style: { width: 'auto' }, onchange: (e) => { invState.kind = e.target.value; load(); } }, h('option', { value: '' }, 'All kinds'), ['part', 'set', 'minifig', 'other'].map((k) => h('option', { value: k, selected: invState.kind === k }, kindLabel[k] + 's'))),
-      h('select', { style: { width: 'auto' }, onchange: (e) => { invState.sort = e.target.value; load(); } }, [['recent', 'Recently added'], ['name', 'Name'], ['number', 'Number'], ['value', 'Value'], ['qty', 'Quantity']].map(([v, l]) => h('option', { value: v, selected: invState.sort === v }, l))),
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: invState.damaged, onchange: (e) => { invState.damaged = e.target.checked; load(); } }), 'Damaged only'),
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: invState.unsorted, onchange: (e) => { invState.unsorted = e.target.checked; load(); } }), 'Unsorted only')),
-    list));
+  root.append(h('div', { class: 'row', style: { marginBottom: '18px' } },
+    h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search by number, name, color or tag', value: invState.q, style: { maxWidth: '340px' }, oninput: (e) => { invState.q = e.target.value; clearTimeout(t); t = setTimeout(load, 200); } }),
+    h('select', { style: { width: 'auto' }, 'aria-label': 'Type', onchange: (e) => { invState.kind = e.target.value; load(); } }, h('option', { value: '' }, 'Everything'), ['part', 'set', 'minifig', 'other'].map((k) => h('option', { value: k, selected: invState.kind === k }, kindLabel[k] + 's'))),
+    h('select', { style: { width: 'auto' }, 'aria-label': 'Sort', onchange: (e) => { invState.sort = e.target.value; load(); } }, [['recent', 'Newest first'], ['name', 'By name'], ['number', 'By number'], ['value', 'Most valuable'], ['qty', 'Most pieces']].map(([v, l]) => h('option', { value: v, selected: invState.sort === v }, l))),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: invState.damaged, onchange: (e) => { invState.damaged = e.target.checked; load(); } }), 'Damaged'),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: invState.unsorted, onchange: (e) => { invState.unsorted = e.target.checked; load(); } }), 'Unsorted')),
+  list);
   await load();
 };
 
 async function openItem(id, onChanged) {
   openSheet(spinner());
-  const [item, storage] = await Promise.all([api('/items/' + id), api('/storage')]);
+  const [item, storage] = await Promise.all([api('/items/' + id), loadStorage()]);
   let edited = { ...item };
   const putaway = h('div');
   const form = itemForm(item, { showStorage: true, storage, onChange: (it) => { edited = it; } });
   const valueBox = h('div');
   const renderValue = (it) => valueBox.replaceChildren(h('dl', { class: 'kv' },
-    h('dt', {}, 'Value each'), h('dd', {}, money(it.current_value)),
-    h('dt', {}, 'Total'), h('dd', {}, money(it.current_value != null ? it.current_value * it.qty : null)),
+    h('dt', {}, 'Worth each'), h('dd', {}, money(it.current_value)),
+    h('dt', {}, 'Worth in total'), h('dd', {}, money(it.current_value != null ? it.current_value * it.qty : null)),
     h('dt', {}, 'Paid each'), h('dd', {}, money(it.purchase_price)),
-    h('dt', {}, 'Source'), h('dd', {}, it.value_source ? `${it.value_source} · ${new Date(it.value_updated_at + 'Z').toLocaleDateString()}` : '—'),
-    it.damaged ? h('dt', {}, 'Damage') : null, it.damaged ? h('dd', {}, `${it.damage_severity} — value discounted`) : null));
+    h('dt', {}, 'Price from'), h('dd', {}, it.value_source ? `${it.value_source}, ${new Date(it.value_updated_at + 'Z').toLocaleDateString()}` : 'Not checked yet'),
+    it.damaged ? [h('dt', {}, 'Damage'), h('dd', {}, `${it.damage_severity}, value reduced to match`)] : null));
   renderValue(item);
 
-  const save = async () => {
-    try {
-      const body = { ...edited }; delete body.history; delete body.location; delete body.id;
-      const r = await api('/items/' + id, { method: 'PUT', body });
-      toast('Saved');
-      if (r.suggestion) {
-        putaway.replaceChildren(putawayBox(r.suggestion), h('div', { class: 'row', style: { marginTop: '8px' } },
-          h('button', { class: 'btn primary', onclick: async () => { const m = await api(`/items/${id}/place`, { method: 'POST', body: {} }); toast(`Moved → ${m.item.location}`); putaway.replaceChildren(); onChanged?.(); } }, 'Move it there'),
-          h('button', { class: 'btn ghost', onclick: () => putaway.replaceChildren() }, 'Leave it')));
-      }
-      onChanged?.();
-    } catch (e) { fail(e); }
-  };
-  const putAway = async () => {
-    try { const r = await api(`/items/${id}/place`, { method: 'POST', body: {} }); putaway.replaceChildren(putawayBox(r.suggestion, { done: true })); onChanged?.(); } catch (e) { fail(e); }
-  };
-  const refresh = async (btn) => {
-    btn.disabled = true;
-    try { const r = await api(`/items/${id}/value`, { method: 'POST' }); renderValue(r.item); toast(`Value updated from ${r.value.source}`); onChanged?.(); } catch (e) { fail(e); }
-    btn.disabled = false;
-  };
-  openSheet(h('div', { class: 'col' },
-    h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, img(item.image_url, 'thumb lg'),
-      h('div', {}, h('h2', { style: { margin: 0 } }, item.item_no), h('div', { class: 'muted' }, item.name), h('div', { style: { marginTop: '6px' } }, item.location ? h('span', { class: 'chip' }, '📍 ', item.location) : h('span', { class: 'chip warn' }, 'Unsorted')))),
-    putaway,
+  const blType = { part: 'P', set: 'S', minifig: 'M' }[item.kind] || 'P';
+  const blNo = item.kind === 'set' && !/-\d+$/.test(item.item_no) ? item.item_no + '-1' : item.item_no;
+  openSheet(h('div', { class: 'col', style: { gap: '18px' } },
+    h('div', { class: 'row', style: { flexWrap: 'nowrap', alignItems: 'flex-start' } }, img(item.image_url, 'thumb lg'),
+      h('div', {}, h('div', { class: 'qty', style: { fontSize: '22px' } }, `${item.qty}x`), h('h2', { style: { margin: '2px 0' } }, item.name || item.item_no),
+        h('div', { class: 'muted small' }, item.item_no, item.color_name ? `, ${item.color_name}` : ''),
+        h('div', { style: { marginTop: '6px' } }, item.location ? `In ${item.location}` : h('span', { class: 'chip warn' }, 'Unsorted')))),
     h('div', { class: 'row' },
-      h('button', { class: 'btn', onclick: putAway }, '📍 Where does this go?'),
-      h('button', { class: 'btn', onclick: (e) => refresh(e.currentTarget) }, '↻ Update value'),
-      h('a', { class: 'btn', href: `https://www.bricklink.com/v2/catalog/catalogitem.page?${{ part: 'P', set: 'S', minifig: 'M' }[item.kind] || 'P'}=${encodeURIComponent(item.kind === 'set' && !/-\d+$/.test(item.item_no) ? item.item_no + '-1' : item.item_no)}`, target: '_blank' }, 'BrickLink ↗')),
-    h('div', { class: 'card' }, valueBox, item.history?.length ? lineChart([{ name: 'New', color: '#f2cd37', points: item.history.map((x) => ({ x: x.date, y: x.value_new })) }, { name: 'Used', color: '#4c8dff', points: item.history.map((x) => ({ x: x.date, y: x.value_used })) }], { height: 160 }) : null),
+      h('button', { class: 'btn', onclick: async () => { try { const r = await api(`/items/${id}/place`, { method: 'POST', body: {} }); await loadStorage(); putaway.replaceChildren(putawayBox(r.suggestion, { done: true })); onChanged?.(); } catch (e) { fail(e); } } }, 'Find its spot'),
+      h('button', { class: 'btn', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { const r = await api(`/items/${id}/value`, { method: 'POST' }); renderValue(r.item); toast(`Value updated from ${r.value.source}.`); onChanged?.(); } catch (er) { fail(er); } b.disabled = false; } }, 'Update value'),
+      h('a', { class: 'btn ghost', href: `https://www.bricklink.com/v2/catalog/catalogitem.page?${blType}=${encodeURIComponent(blNo)}`, target: '_blank' }, 'Open on BrickLink')),
+    putaway,
+    valueBox,
+    item.history?.length ? lineChart([{ name: 'New', color: VALUE, points: item.history.map((x) => ({ x: x.date, y: x.value_new })) }, { name: 'Used', color: PAID, points: item.history.map((x) => ({ x: x.date, y: x.value_used })) }], { height: 150 }) : null,
+    h('hr', { style: { margin: 0 } }),
     form,
-    h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: save }, 'Save changes'),
-      h('button', { class: 'btn danger', onclick: async () => { if (!confirm('Remove this item from your inventory?')) return; await api('/items/' + id, { method: 'DELETE' }); closeSheet(); onChanged?.(); toast('Removed'); } }, 'Delete'))));
+    h('div', { class: 'row' },
+      h('button', { class: 'btn primary', onclick: async () => {
+        try {
+          const body = { ...edited }; delete body.history; delete body.location; delete body.id;
+          const r = await api('/items/' + id, { method: 'PUT', body });
+          toast('Changes saved.');
+          if (r.suggestion) {
+            await loadStorage();
+            putaway.replaceChildren(h('div', { class: 'col' }, h('p', { style: { margin: 0 } }, 'Its damage changed, so it now belongs somewhere else:'), putawayBox(r.suggestion), h('div', { class: 'row' },
+              h('button', { class: 'btn primary', onclick: async () => { const m = await api(`/items/${id}/place`, { method: 'POST', body: {} }); toast(`Moved to ${m.item.location}.`); putaway.replaceChildren(); onChanged?.(); } }, 'Move it'),
+              h('button', { class: 'btn ghost', onclick: () => putaway.replaceChildren() }, 'Leave it where it is'))));
+            $('#sheet').scrollTop = 0;
+          }
+          onChanged?.();
+        } catch (e) { fail(e); }
+      } }, 'Save changes'),
+      h('button', { class: 'btn danger', onclick: async () => { if (!confirm('Remove this item from your inventory?')) return; await api('/items/' + id, { method: 'DELETE' }); closeSheet(); onChanged?.(); toast('Removed.'); } }, 'Remove'))));
 }
 
 // ---------------------------------------------------------------- storage
+const ruleText = (r) => Object.entries(r || {}).filter(([, v]) => v).map(([k, v]) => (k === 'name_contains' ? `“${v}”` : v)).join(', ');
+
+function drawerTile(u, highlight, done) {
+  const colors = String(u.colors || '').split(',').filter((c) => c !== '');
+  const label = u.is_damaged_bin ? tape('Damaged', 'dmg') : u.rule ? tape(ruleText(u.rule), 'pinned') : u.slot_key ? tape(u.slot_key) : null;
+  return h('button', { type: 'button', class: 'drawer' + (u.id === highlight ? ' hl' : ''), title: u.rule ? 'Pinned' : u.name, onclick: () => unitSheet(u, done) },
+    h('span', { class: 'dn' }, u.name), label,
+    h('span', { class: 'contents' }, colors.map((c) => h('i', { style: { background: c === '-1' ? '#fff' : '#' + (colorHex(c) || 'ccc') } })),
+      u.pieces ? h('span', {}, `${u.pieces}${u.capacity ? ` of ${u.capacity}` : ' pcs'}`) : null));
+}
+
 views.storage = async (root, params) => {
-  root.append(viewHead('Storage', 'Cabinets, drawers, bins and boxes. Click a drawer to see what\'s inside or pin what it should hold.',
-    h('button', { class: 'btn', onclick: () => unitDialog({}, render) }, '+ Single bin / box'),
-    h('button', { class: 'btn primary', onclick: () => cabinetDialog(render) }, '+ Cabinet with drawers'),
-    h('button', { class: 'btn', onclick: () => printLabels() }, '🏷 Labels')));
+  root.append(viewHead('Storage', 'Drawers get labeled as you add pieces. Click one to see what’s inside or to pin what belongs there.',
+    h('button', { class: 'btn', onclick: () => printLabels() }, 'Print labels'),
+    h('button', { class: 'btn', onclick: () => unitDialog({}, render) }, 'Add a bin or box'),
+    h('button', { class: 'btn primary', onclick: () => cabinetDialog(render) }, 'Add a cabinet')));
   const body = h('div');
   root.append(body);
   const highlight = params.get('hl') ? Number(params.get('hl')) : null;
   async function render() {
-    const units = await api('/storage');
+    const units = await loadStorage();
     if (!units.length) {
-      body.replaceChildren(h('div', { class: 'card empty' }, h('div', { class: 'big' }, '🗄'),
-        h('div', {}, 'No storage yet. Add the drawers, bins and boxes you actually have — BrickVault fills them in as you add pieces.'),
-        h('div', { class: 'row', style: { justifyContent: 'center', marginTop: '14px' } },
-          h('button', { class: 'btn primary', onclick: () => cabinetDialog(render) }, 'Add a drawer cabinet'),
-          h('button', { class: 'btn', onclick: async () => { await quickStart(); render(); } }, 'Quick start: sample setup'))));
+      body.replaceChildren(h('div', { class: 'empty' }, h('h2', {}, 'Add the storage you own'),
+        h('p', {}, 'Add your drawer cabinets, bins, boxes and shelves. BrickVault labels the empty ones as you add pieces.'),
+        h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => cabinetDialog(render) }, 'Add a cabinet'),
+          h('button', { class: 'btn', onclick: async () => { await quickStart(); render(); } }, 'Use a sample setup'))));
       return;
     }
     const roots = units.filter((u) => !u.parent_id);
     const kids = (id) => units.filter((u) => u.parent_id === id);
-    const drawerTile = (u) => {
-      const ratio = u.capacity ? u.pieces / u.capacity : 0;
-      return h('div', { class: 'drawer' + (u.is_damaged_bin ? ' dmgbin' : '') + (u.id === highlight ? ' hl' : ''), onclick: () => unitSheet(u, render) },
-        u.rule ? h('span', { class: 'pin', title: 'Pinned rule' }, '📌') : u.is_damaged_bin ? h('span', { class: 'pin' }, '⚠') : null,
-        h('div', { class: 'dn' }, u.name),
-        h('div', { class: 'dk' + (u.slot_key || u.rule || u.is_damaged_bin ? '' : ' empty') }, u.is_damaged_bin ? 'Damaged / repair' : u.rule ? ruleText(u.rule) : u.slot_key || 'empty'),
-        h('div', { class: 'small muted' }, `${u.pieces} pcs · ${u.lots} lots`),
-        u.capacity ? h('div', { class: 'fill' }, h('i', { class: ratio >= 1 ? 'full' : ratio > 0.8 ? 'hi' : '', style: { width: Math.min(100, ratio * 100) + '%' } })) : null);
-    };
     const loose = roots.filter((r) => !kids(r.id).length);
     const containers = roots.filter((r) => kids(r.id).length);
     body.replaceChildren(
-      ...containers.map((c) => h('div', { class: 'cabinet' },
-        h('div', { class: 'cabinet-head' }, h('div', {}, h('b', {}, c.name), ' ', h('span', { class: 'muted small' }, `${c.type} · ${kids(c.id).length} compartments`)),
-          h('div', { class: 'row' }, h('button', { class: 'btn sm', onclick: () => unitDialog(c, render) }, 'Edit'))),
-        h('div', { class: 'drawers' }, kids(c.id).map((k) => (kids(k.id).length ? h('div', { class: 'drawer', onclick: () => unitDialog(k, render) }, h('div', { class: 'dn' }, k.name), h('div', { class: 'small muted' }, `${kids(k.id).length} inside`)) : drawerTile(k)))))),
-      loose.length ? h('div', { class: 'cabinet' }, h('div', { class: 'cabinet-head' }, h('b', {}, 'Bins, boxes & shelves')), h('div', { class: 'drawers' }, loose.map(drawerTile))) : null);
+      ...containers.map((c) => {
+        const ks = kids(c.id);
+        const pos = ks.map((k) => /([A-Z])(\d+)$/.exec(k.name));
+        const grid = h('div', { class: 'drawers' }, ks.map((k) => (kids(k.id).length
+          ? h('button', { type: 'button', class: 'drawer', onclick: () => unitDialog(k, render) }, h('span', { class: 'dn' }, k.name), tape(`${kids(k.id).length} inside`, 'blank'))
+          : drawerTile(k, highlight, render))));
+        if (pos.every(Boolean)) grid.style.gridTemplateColumns = `repeat(${Math.max(...pos.map((m) => Number(m[2])))}, minmax(112px, 1fr))`;
+        return h('section', { class: 'cabinet' },
+          h('div', { class: 'cabinet-head' }, h('h2', {}, c.name), h('div', { class: 'row' }, h('span', { class: 'small muted' }, plural(ks.length, c.type === 'case' ? 'slot' : 'drawer')), h('button', { class: 'btn sm', onclick: () => unitDialog(c, render) }, 'Edit'))),
+          h('div', { class: 'cabinet-frame', style: { overflowX: 'auto' } }, grid));
+      }),
+      loose.length ? h('section', { class: 'cabinet loose' }, h('div', { class: 'cabinet-head' }, h('h2', {}, 'Bins, boxes and shelves')),
+        h('div', { class: 'cabinet-frame' }, h('div', { class: 'drawers' }, loose.map((u) => drawerTile(u, highlight, render))))) : '');
     if (highlight) setTimeout(() => $('.drawer.hl')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50);
   }
   await render();
 };
 
-const ruleText = (r) => Object.entries(r || {}).filter(([, v]) => v).map(([k, v]) => (k === 'name_contains' ? `"${v}"` : v)).join(' · ');
-
 async function quickStart() {
-  await api('/storage/bulk', { method: 'POST', body: { name: 'Parts Cabinet A', rows: 4, cols: 6, capacity: 400, child_label: 'Drawer' } });
-  await api('/storage/bulk', { method: 'POST', body: { name: 'Small Parts Organizer', type: 'case', rows: 3, cols: 5, capacity: 150, child_type: 'bin', child_label: 'Slot' } });
-  await api('/storage', { method: 'POST', body: { name: 'Damaged / Repair Bin', type: 'bin', accepts: 'any', is_damaged_bin: true } });
-  await api('/storage', { method: 'POST', body: { name: 'Minifig Case', type: 'case', accepts: 'minifigs' } });
-  await api('/storage', { method: 'POST', body: { name: 'Set Shelf 1', type: 'shelf', accepts: 'sets' } });
-  await api('/storage', { method: 'POST', body: { name: 'Set Shelf 2', type: 'shelf', accepts: 'sets' } });
-  toast('Sample storage created — rename anything to match your real setup.');
+  await api('/storage/bulk', { method: 'POST', body: { name: 'Parts cabinet', rows: 4, cols: 6, capacity: 400, child_label: 'Drawer' } });
+  await api('/storage/bulk', { method: 'POST', body: { name: 'Small parts case', type: 'case', rows: 3, cols: 5, capacity: 150, child_type: 'bin', child_label: 'Slot' } });
+  await api('/storage', { method: 'POST', body: { name: 'Repair bin', type: 'bin', accepts: 'any', is_damaged_bin: true } });
+  await api('/storage', { method: 'POST', body: { name: 'Minifig case', type: 'case', accepts: 'minifigs' } });
+  await api('/storage', { method: 'POST', body: { name: 'Set shelf 1', type: 'shelf', accepts: 'sets' } });
+  await api('/storage', { method: 'POST', body: { name: 'Set shelf 2', type: 'shelf', accepts: 'sets' } });
+  toast('Sample storage added. Rename anything to match what you own.');
 }
 
-function dialog(title, body, actions) {
-  const d = h('dialog', {}, h('h2', {}, title), body, h('div', { class: 'row', style: { justifyContent: 'flex-end', marginTop: '18px' } }, h('button', { class: 'btn ghost', onclick: () => d.close() }, 'Cancel'), actions(d)));
+function dialog(title, body, acts) {
+  const d = h('dialog', {}, h('h2', {}, title), body, h('div', { class: 'row', style: { justifyContent: 'flex-end', marginTop: '22px' } }, h('button', { class: 'btn ghost', onclick: () => d.close() }, 'Cancel'), acts(d)));
   d.addEventListener('close', () => d.remove());
   document.body.append(d); d.showModal();
   return d;
 }
-const fld = (label, el) => h('label', { class: 'field' }, h('span', {}, label), el);
 
 function cabinetDialog(done) {
-  const v = { name: 'Cabinet A', type: 'cabinet', rows: 4, cols: 6, capacity: 0, child_type: 'drawer', child_label: 'Drawer', accepts: 'parts' };
+  const v = { name: 'Parts cabinet', type: 'cabinet', rows: 4, cols: 6, capacity: 0, child_type: 'drawer', child_label: 'Drawer', accepts: 'parts' };
   const inp = (k, type = 'text') => h('input', { type, value: v[k], oninput: (e) => { v[k] = type === 'number' ? Number(e.target.value) : e.target.value; } });
-  dialog('New cabinet', h('div', { class: 'col' },
-    h('div', { class: 'grid2' }, fld('Name', inp('name')), fld('Type', h('select', { onchange: (e) => { v.type = e.target.value; } }, ['cabinet', 'case', 'tackle box', 'shelf unit', 'tub stack'].map((t) => h('option', {}, t))))),
-    h('div', { class: 'grid3' }, fld('Rows (A, B, C…)', inp('rows', 'number')), fld('Columns', inp('cols', 'number')), fld('Max pieces each (0 = no limit)', inp('capacity', 'number'))),
-    h('div', { class: 'grid3' }, fld('Compartment word', inp('child_label')), fld('Compartment type', h('select', { onchange: (e) => { v.child_type = e.target.value; } }, ['drawer', 'bin', 'slot', 'bag', 'box'].map((t) => h('option', {}, t)))),
+  dialog('Add a cabinet', h('div', { class: 'col' },
+    h('div', { class: 'grid3', style: { gridTemplateColumns: '2fr 1fr' } }, fld('Name', inp('name')), fld('Kind', h('select', { onchange: (e) => { v.type = e.target.value; } }, ['cabinet', 'case', 'tackle box', 'shelf unit', 'tub stack'].map((t) => h('option', {}, t))))),
+    h('div', { class: 'grid3' }, fld('Rows', inp('rows', 'number')), fld('Columns', inp('cols', 'number')), fld('Piece limit per drawer', inp('capacity', 'number'))),
+    h('div', { class: 'grid3' }, fld('Call each one a', inp('child_label')), fld('Drawer kind', h('select', { onchange: (e) => { v.child_type = e.target.value; } }, ['drawer', 'bin', 'slot', 'bag', 'box'].map((t) => h('option', {}, t)))),
       fld('Holds', h('select', { onchange: (e) => { v.accepts = e.target.value; } }, [['parts', 'Parts'], ['minifigs', 'Minifigs'], ['sets', 'Sets'], ['any', 'Anything']].map(([a, l]) => h('option', { value: a }, l))))),
-    h('div', { class: 'small muted' }, 'Compartments are named like "Drawer A1, A2…". Leave them empty — BrickVault assigns them as you add pieces.')),
-  (d) => h('button', { class: 'btn primary', onclick: async () => { try { await api('/storage/bulk', { method: 'POST', body: v }); d.close(); done(); } catch (e) { fail(e); } } }, 'Create'));
+    h('p', { class: 'small muted', style: { margin: 0 } }, 'Drawers are named by row and column, like Drawer A1. A piece limit of 0 means no limit.')),
+  (d) => h('button', { class: 'btn primary', onclick: async () => { try { await api('/storage/bulk', { method: 'POST', body: v }); d.close(); done(); } catch (e) { fail(e); } } }, 'Add cabinet'));
 }
 
 async function unitDialog(u, done) {
-  const units = await api('/storage');
-  const v = { name: u.name || 'Bin 1', type: u.type || 'bin', parent_id: u.parent_id || null, capacity: u.capacity || 0, accepts: u.accepts || 'parts', is_damaged_bin: !!u.is_damaged_bin, notes: u.notes || '' };
+  const units = await loadStorage();
+  const v = { name: u.name || 'Bin', type: u.type || 'bin', parent_id: u.parent_id || null, capacity: u.capacity || 0, accepts: u.accepts || 'parts', is_damaged_bin: !!u.is_damaged_bin, notes: u.notes || '' };
   const inp = (k, type = 'text') => h('input', { type, value: v[k], oninput: (e) => { v[k] = type === 'number' ? Number(e.target.value) : e.target.value; } });
-  dialog(u.id ? `Edit ${u.name}` : 'New storage', h('div', { class: 'col' },
-    h('div', { class: 'grid2' }, fld('Name', inp('name')), fld('Type', h('select', { onchange: (e) => { v.type = e.target.value; } }, ['bin', 'drawer', 'box', 'bag', 'shelf', 'case', 'tub', 'cabinet'].map((t) => h('option', { selected: v.type === t }, t))))),
-    h('div', { class: 'grid2' }, fld('Inside', h('select', { onchange: (e) => { v.parent_id = e.target.value ? Number(e.target.value) : null; } }, h('option', { value: '' }, '— top level —'), units.filter((x) => x.id !== u.id).map((x) => h('option', { value: x.id, selected: v.parent_id === x.id }, x.path)))),
-      fld('Max pieces (0 = no limit)', inp('capacity', 'number'))),
+  dialog(u.id ? `Edit ${u.name}` : 'Add a bin or box', h('div', { class: 'col' },
+    h('div', { class: 'grid3', style: { gridTemplateColumns: '2fr 1fr' } }, fld('Name', inp('name')), fld('Kind', h('select', { onchange: (e) => { v.type = e.target.value; } }, ['bin', 'drawer', 'box', 'bag', 'shelf', 'case', 'tub', 'cabinet'].map((t) => h('option', { selected: v.type === t }, t))))),
+    h('div', { class: 'grid3', style: { gridTemplateColumns: '2fr 1fr' } }, fld('Inside', h('select', { onchange: (e) => { v.parent_id = e.target.value ? Number(e.target.value) : null; } }, h('option', { value: '' }, 'Nothing, it stands on its own'), units.filter((x) => x.id !== u.id).map((x) => h('option', { value: x.id, selected: v.parent_id === x.id }, x.path)))),
+      fld('Piece limit', inp('capacity', 'number'))),
     fld('Holds', h('select', { onchange: (e) => { v.accepts = e.target.value; } }, [['parts', 'Parts'], ['minifigs', 'Minifigs'], ['sets', 'Sets'], ['any', 'Anything']].map(([a, l]) => h('option', { value: a, selected: v.accepts === a }, l)))),
-    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: v.is_damaged_bin, onchange: (e) => { v.is_damaged_bin = e.target.checked; } }), 'This is a damaged / repair bin (damaged pieces get routed here)'),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: v.is_damaged_bin, onchange: (e) => { v.is_damaged_bin = e.target.checked; } }), 'Use as the repair bin for damaged pieces'),
     fld('Notes', h('textarea', { rows: 2, oninput: (e) => { v.notes = e.target.value; } }, v.notes))),
-  (d) => [u.id ? h('button', { class: 'btn danger', onclick: async () => { if (!confirm(`Delete ${u.name}${u.children ? ' and everything inside it' : ''}? Items inside become Unsorted.`)) return; await api('/storage/' + u.id, { method: 'DELETE' }); d.close(); done(); } }, 'Delete') : null,
-    h('button', { class: 'btn primary', onclick: async () => { try { await api('/storage' + (u.id ? '/' + u.id : ''), { method: u.id ? 'PUT' : 'POST', body: v }); d.close(); done(); } catch (e) { fail(e); } } }, 'Save')]);
+  (d) => [u.id ? h('button', { class: 'btn danger', onclick: async () => { if (!confirm(`Delete ${u.name}${u.children ? ' and everything inside it' : ''}? Pieces stored there become unsorted.`)) return; await api('/storage/' + u.id, { method: 'DELETE' }); d.close(); done(); } }, 'Delete') : null,
+    h('button', { class: 'btn primary', onclick: async () => { try { await api('/storage' + (u.id ? '/' + u.id : ''), { method: u.id ? 'PUT' : 'POST', body: v }); d.close(); done(); } catch (e) { fail(e); } } }, u.id ? 'Save changes' : 'Add')]);
 }
 
 async function unitSheet(u, done) {
@@ -611,235 +654,241 @@ async function unitSheet(u, done) {
   const items = await api('/items?storage_id=' + u.id);
   const rule = { ...(u.rule || {}) };
   const rin = (k, ph) => h('input', { type: 'text', value: rule[k] || '', placeholder: ph, oninput: (e) => { rule[k] = e.target.value; } });
-  openSheet(h('div', { class: 'col' },
-    h('h2', { style: { margin: 0 } }, u.path),
-    h('div', { class: 'row' }, h('span', { class: 'chip' }, u.type), u.slot_key ? h('span', { class: 'chip' }, '🏷 ', u.slot_key) : null, u.is_damaged_bin ? h('span', { class: 'chip dmg' }, 'damaged bin') : null,
-      h('span', { class: 'chip' }, `${u.pieces}${u.capacity ? ' / ' + u.capacity : ''} pcs`)),
+  openSheet(h('div', { class: 'col', style: { gap: '18px' } },
+    h('div', {}, h('h2', { style: { margin: 0 } }, u.path),
+      h('div', { class: 'row', style: { marginTop: '8px' } }, u.is_damaged_bin ? tape('Damaged', 'dmg') : u.slot_key ? tape(u.slot_key) : null,
+        h('span', { class: 'muted small' }, `${u.pieces}${u.capacity ? ` of ${u.capacity}` : ''} pieces in ${plural(u.lots, 'lot')}`))),
     h('div', { class: 'row' }, h('button', { class: 'btn sm', onclick: () => { closeSheet(); unitDialog(u, done); } }, 'Edit'),
-      u.slot_key ? h('button', { class: 'btn sm', onclick: async () => { await api('/storage/' + u.id, { method: 'PUT', body: { slot_key: null } }); toast('Label cleared'); closeSheet(); done(); } }, 'Clear auto label') : null),
-    h('div', { class: 'card col' }, h('h3', {}, '📌 Pin what belongs here'),
-      h('div', { class: 'small muted' }, 'Pinned rules always win over the organization style. Fill any combination.'),
-      h('div', { class: 'grid2' }, fld('Category', rin('category', 'e.g. Plates')), fld('Color', rin('color', 'e.g. Red'))),
-      h('div', { class: 'grid2' }, fld('Color family', rin('color_family', 'e.g. Blues')), fld('Part / set number', rin('item_no', 'e.g. 3023'))),
-      h('div', { class: 'grid2' }, fld('Theme', rin('theme', 'e.g. Star Wars')), fld('Name contains', rin('name_contains', 'e.g. Technic'))),
-      h('div', { class: 'row' }, h('button', { class: 'btn primary sm', onclick: async () => { await api('/storage/' + u.id, { method: 'PUT', body: { rule } }); toast('Rule saved'); closeSheet(); done(); } }, 'Save rule'),
-        u.rule ? h('button', { class: 'btn sm', onclick: async () => { await api('/storage/' + u.id, { method: 'PUT', body: { rule: null } }); toast('Rule removed'); closeSheet(); done(); } }, 'Remove rule') : null)),
-    h('h3', {}, `Inside (${items.length})`),
+      u.slot_key ? h('button', { class: 'btn sm', onclick: async () => { await api('/storage/' + u.id, { method: 'PUT', body: { slot_key: null } }); toast('Label removed.'); closeSheet(); done(); } }, 'Remove label') : null),
+    h('div', { class: 'callout col' }, h('h3', { style: { margin: 0 } }, 'Pin what belongs here'),
+      h('p', { class: 'small muted', style: { margin: 0 } }, 'A pinned drawer always gets matching pieces, whatever sorting style you use. Fill in any of these.'),
+      h('div', { class: 'grid2', style: { gap: '12px' } }, fld('Category', rin('category', 'Plates')), fld('Color', rin('color', 'Red'))),
+      h('div', { class: 'grid2', style: { gap: '12px' } }, fld('Color family', rin('color_family', 'Blues')), fld('Part or set number', rin('item_no', '3023'))),
+      h('div', { class: 'grid2', style: { gap: '12px' } }, fld('Theme', rin('theme', 'Star Wars')), fld('Name contains', rin('name_contains', 'Technic'))),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary sm', onclick: async () => { await api('/storage/' + u.id, { method: 'PUT', body: { rule } }); toast('Pinned.'); closeSheet(); done(); } }, 'Pin'),
+        u.rule ? h('button', { class: 'btn sm', onclick: async () => { await api('/storage/' + u.id, { method: 'PUT', body: { rule: null } }); toast('Unpinned.'); closeSheet(); done(); } }, 'Unpin') : null)),
+    h('h3', { style: { margin: 0 } }, 'What’s inside'),
     items.length ? h('table', { class: 'list' }, h('tbody', {}, items.map((r) => h('tr', { class: 'click', onclick: () => openItem(r.id, done) },
-      h('td', {}, img(r.image_url)), h('td', {}, h('b', {}, r.item_no), h('div', { class: 'small muted' }, r.name)), h('td', {}, swatch(r), ' ', r.color_name || ''), h('td', { class: 'num' }, '×', r.qty),
-      h('td', {}, r.damaged ? h('span', { class: 'chip dmg' }, 'damaged') : null))))) : h('div', { class: 'muted small' }, 'Empty.')));
+      h('td', {}, img(r.image_url)), h('td', { class: 'num qty' }, `${r.qty}x`), h('td', {}, h('div', { class: 'itemno' }, r.name || r.item_no), h('div', { class: 'sub2' }, r.item_no)),
+      h('td', {}, h('span', { class: 'row', style: { gap: '6px', flexWrap: 'nowrap' } }, swatch(r), r.color_name || '')),
+      h('td', {}, r.damaged ? h('span', { class: 'chip dmg' }, 'Damaged') : null))))) : h('p', { class: 'muted', style: { margin: 0 } }, 'Empty.')));
 }
 
 async function printLabels() {
-  const units = (await api('/storage')).filter((u) => !u.children);
-  const root = $('#view');
-  root.replaceChildren(viewHead('Drawer labels', 'Print and stick these on your drawers.', h('button', { class: 'btn', onclick: () => go('storage') }, '← Back'), h('button', { class: 'btn primary', onclick: () => window.print() }, 'Print')),
-    h('div', { class: 'labels' }, units.map((u) => h('div', { class: 'label-card' }, h('div', { class: 'ln' }, u.name), h('div', { class: 'lk' }, u.is_damaged_bin ? 'DAMAGED / REPAIR' : u.rule ? ruleText(u.rule) : u.slot_key || '—'), h('div', { class: 'lp' }, u.path)))));
+  const units = (await loadStorage()).filter((u) => !u.children);
+  $('#view').replaceChildren(viewHead('Drawer labels', 'Cut these out and stick them on the front of each drawer.', h('button', { class: 'btn', onclick: () => go('storage') }, 'Back to storage'), h('button', { class: 'btn primary', onclick: () => window.print() }, 'Print')),
+    h('div', { class: 'labels' }, units.map((u) => h('div', { class: 'label-card' }, h('div', { class: 'lk' }, u.is_damaged_bin ? 'Damaged' : u.rule ? ruleText(u.rule) : u.slot_key || ' '), h('div', { class: 'ln' }, u.path)))));
 }
 
-// ---------------------------------------------------------------- organize
+// ---------------------------------------------------------------- sorting style
 views.organize = async (root) => {
-  root.append(viewHead('Organize', 'Pick how you want your collection sorted. New pieces follow it automatically; switch any time and get a move list.'));
+  root.append(viewHead('Sorting style', 'Choose how your drawers are organized. New pieces follow it, and switching gives you a list of what to move.'));
   const [settings, unsorted] = await Promise.all([api('/settings'), api('/items?unsorted=1')]);
   let selected = settings.org_strategy || 'category';
   const planBox = h('div');
-  const cards = h('div', { class: 'strategies' }, meta.strategies.map((s) => {
-    const c = h('div', { class: 'strategy' + (s.id === selected ? ' on' : '') + (s.id === settings.org_strategy ? ' current' : '') }, h('h3', {}, s.label), h('p', {}, s.description));
-    c.onclick = () => { selected = s.id; cards.querySelectorAll('.strategy').forEach((x) => x.classList.toggle('on', x === c)); preview(); };
+  const list = h('div', { class: 'strategies', role: 'radiogroup' }, meta.strategies.map((s) => {
+    const c = h('button', { type: 'button', role: 'radio', 'aria-checked': String(s.id === selected), class: 'strategy' + (s.id === selected ? ' on' : '') },
+      h('span', { class: 'radio' }), h('h3', {}, s.label, s.id === settings.org_strategy ? h('small', {}, 'In use') : null), h('p', {}, s.description));
+    c.onclick = () => { selected = s.id; list.querySelectorAll('.strategy').forEach((x) => { x.classList.toggle('on', x === c); x.setAttribute('aria-checked', String(x === c)); }); preview(); };
     return c;
   }));
-  root.append(cards);
+  root.append(list);
   if (unsorted.length) {
-    root.append(h('div', { class: 'card row', style: { marginTop: '16px', justifyContent: 'space-between' } },
-      h('div', {}, h('b', {}, `${unsorted.length} unsorted item${unsorted.length > 1 ? 's' : ''}`), h('div', { class: 'small muted' }, 'Give everything without a location a home using the active style.')),
-      h('button', { class: 'btn primary', onclick: async () => { const r = await api('/organize/place-unsorted', { method: 'POST' }); toast(`Placed ${r.placed.length}${r.remaining ? `, ${r.remaining} still need space` : ''}`); go('organize'); } }, 'Put them away')));
+    root.append(h('div', { class: 'callout row', style: { justifyContent: 'space-between', marginBottom: '28px' } },
+      h('span', {}, h('b', {}, `${plural(unsorted.length, 'item')} ${unsorted.length === 1 ? 'has' : 'have'} no place yet.`), ' Give them one using the style in use.'),
+      h('button', { class: 'btn primary', onclick: async () => { const r = await api('/organize/place-unsorted', { method: 'POST' }); toast(`Placed ${r.placed.length}.${r.remaining ? ` ${r.remaining} still need storage.` : ''}`); go('organize'); } }, 'Put them away')));
   }
-  root.append(h('div', { style: { marginTop: '16px' } }, planBox));
+  root.append(planBox);
   async function preview() {
-    planBox.replaceChildren(spinner('Planning…'));
+    planBox.replaceChildren(spinner('Working out the moves'));
     const plan = await api('/organize/plan?strategy=' + selected);
     const isCurrent = selected === settings.org_strategy;
-    planBox.replaceChildren(h('div', { class: 'card' },
-      h('div', { class: 'row', style: { justifyContent: 'space-between', marginBottom: '12px' } },
-        h('div', {}, h('h2', { style: { margin: 0 } }, isCurrent ? 'Tidy-up plan for your current style' : `Switching to "${meta.strategies.find((s) => s.id === selected).label}"`),
-          h('div', { class: 'small muted' }, `${plan.moves.length} moves · ${plan.labels.length} compartments labeled`, plan.unplaced.length ? ` · ${plan.unplaced.length} items need more storage (${plan.units_needed} more compartments)` : '')),
-        h('div', { class: 'row' },
-          h('button', { class: 'btn', onclick: () => window.print() }, 'Print move list'),
-          h('button', { class: 'btn primary', disabled: !plan.moves.length && isCurrent, onclick: async () => {
-            if (!confirm(`Apply this plan? ${plan.moves.length} items will be re-assigned. Then physically move them using the list.`)) return;
-            const r = await api('/organize/apply', { method: 'POST', body: { strategy: selected } });
-            toast(`Done — ${r.moves} moves recorded`); await loadMeta(); go('organize');
-          } }, isCurrent ? 'Apply tidy-up' : 'Switch & apply'))),
-      plan.moves.length ? h('table', { class: 'list' }, h('thead', {}, h('tr', {}, h('th', {}, 'Item'), h('th', {}, 'Color'), h('th', { class: 'num' }, 'Qty'), h('th', {}, 'From'), h('th', {}, ''), h('th', {}, 'To'), h('th', {}, 'Because'))),
-        h('tbody', {}, plan.moves.map((m) => h('tr', {}, h('td', {}, h('b', {}, m.item_no), ' ', h('span', { class: 'small muted' }, m.name || '')), h('td', {}, m.color_name || ''), h('td', { class: 'num' }, m.qty), h('td', { class: 'muted' }, m.from), h('td', {}, '→'), h('td', {}, h('b', {}, m.to)), h('td', { class: 'small muted' }, m.key)))))
-        : h('div', { class: 'empty' }, '✓ Everything is already where this style wants it.'),
-      plan.unplaced.length ? h('div', { class: 'small', style: { marginTop: '12px', color: 'var(--orange)' } }, 'Needs a home: ', [...new Set(plan.unplaced.map((u) => u.key))].join(', ')) : null));
+    const name = meta.strategies.find((s) => s.id === selected).label.toLowerCase();
+    planBox.replaceChildren(section(isCurrent ? 'Tidy up' : `Switch to sorting ${name}`,
+      actions(plan.moves.length ? h('button', { class: 'btn', onclick: () => window.print() }, 'Print the list') : null,
+        h('button', { class: 'btn primary', disabled: !plan.moves.length && isCurrent, onclick: async () => {
+          if (plan.moves.length && !confirm(`Record ${plural(plan.moves.length, 'move')}? Then move the pieces by hand using the list.`)) return;
+          const r = await api('/organize/apply', { method: 'POST', body: { strategy: selected } });
+          toast(isCurrent ? `${plural(r.moves, 'move')} recorded.` : `Switched. ${plural(r.moves, 'move')} recorded.`); await loadMeta(); go('organize');
+        } }, isCurrent ? 'Record these moves' : 'Switch to this style')),
+      h('p', { class: 'muted', style: { margin: '0 0 14px' } }, plan.moves.length
+        ? `${plural(plan.moves.length, 'lot')} to move. Each group stays in the drawer that already holds most of it.`
+        : 'Everything is already where this style wants it.',
+      plan.unplaced.length ? ` ${plural(plan.unplaced.length, 'item')} won’t fit; add ${plural(plan.units_needed, 'more drawer')}.` : ''),
+      plan.moves.length ? h('table', { class: 'list' }, h('thead', {}, h('tr', {}, h('th', { class: 'num' }, 'Qty'), h('th', {}, 'Piece'), h('th', {}, 'Take from'), h('th', {}, 'Put in'), h('th', {}, 'Label'))),
+        h('tbody', {}, plan.moves.map((m) => h('tr', {}, h('td', { class: 'num qty' }, `${m.qty}x`), h('td', {}, h('div', { class: 'itemno' }, [m.color_name, m.name || m.item_no].filter(Boolean).join(' ')), h('div', { class: 'sub2' }, m.item_no)),
+          h('td', { class: 'muted' }, m.from || 'Unsorted'), h('td', {}, h('b', {}, m.to)), h('td', {}, tape(m.key)))))) : null,
+      plan.unplaced.length ? h('p', { style: { color: 'var(--red)' } }, 'Needs space: ', [...new Set(plan.unplaced.map((u) => u.key))].join(', ')) : null));
   }
   preview();
 };
 
-// ---------------------------------------------------------------- portfolio
+// ---------------------------------------------------------------- collection value
+function stat(label, value, sub) {
+  return h('div', { class: 'stat' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, value), sub != null ? h('div', { class: 'sub' }, sub) : null);
+}
 views.portfolio = async (root) => {
-  root.append(viewHead('Value & Portfolio', 'Track what your sets and minifigs are worth, what you paid and how they\'re trending.',
-    h('button', { class: 'btn', onclick: (e) => refresh(e.currentTarget, true) }, '↻ Refresh incl. parts'),
-    h('button', { class: 'btn primary', onclick: (e) => refresh(e.currentTarget, false) }, '↻ Refresh values')));
+  root.append(viewHead('Collection value', 'What your sets and minifigs are worth compared with what you paid.',
+    h('button', { class: 'btn', onclick: (e) => refresh(e.currentTarget, true) }, 'Update values, parts too'),
+    h('button', { class: 'btn primary', onclick: (e) => refresh(e.currentTarget, false) }, 'Update values')));
   async function refresh(btn, parts) {
-    btn.disabled = true; const t = btn.textContent; btn.textContent = 'Refreshing…';
-    try { const r = await api('/portfolio/refresh', { method: 'POST', body: { include_parts: parts } }); toast(`Updated ${r.updated}${r.failed ? `, ${r.failed} failed: ${r.errors[0]}` : ''}`, r.failed && !r.updated); go('portfolio'); } catch (e) { fail(e); }
+    btn.disabled = true; const t = btn.textContent; btn.textContent = 'Updating';
+    try { const r = await api('/portfolio/refresh', { method: 'POST', body: { include_parts: parts } }); toast(`Updated ${r.updated}.${r.failed ? ` ${r.failed} failed: ${r.errors[0]}` : ''}`, r.failed && !r.updated); go('portfolio'); } catch (e) { fail(e); }
     btn.disabled = false; btn.textContent = t;
   }
   const p = await api('/portfolio');
   const s = p.summary;
   root.append(h('div', { class: 'stats' },
-    stat('Total value', money(s.value)), stat('Paid', money(s.cost)),
-    stat('Gain / loss', h('span', { class: s.gain >= 0 ? 'pos' : 'neg' }, money(s.gain)), s.cost ? pct((s.gain / s.cost) * 100) : null),
-    ...p.summary.by_kind.map((k) => stat(kindLabel[k.kind] + 's', money(k.value), `${k.qty} owned`))));
+    stat('Worth', money(s.value)), stat('Paid', money(s.cost)),
+    s.cost ? stat(s.gain >= 0 ? 'Gain' : 'Loss', h('span', { class: s.gain >= 0 ? 'pos' : 'neg' }, money(Math.abs(s.gain))), pct((s.gain / s.cost) * 100)) : null,
+    ...s.by_kind.map((k) => stat(kindLabel[k.kind] + 's', money(k.value), plural(k.qty, 'piece')))));
   root.append(h('div', { class: 'grid2' },
-    h('div', { class: 'card' }, h('h2', {}, 'Portfolio over time'), lineChart([
-      { name: 'Value', color: '#f2cd37', points: p.snapshots.map((x) => ({ x: x.date, y: x.total_value })) },
-      { name: 'Paid', color: '#4c8dff', points: p.snapshots.map((x) => ({ x: x.date, y: x.total_cost })) }])),
-    h('div', { class: 'card' }, h('h2', {}, 'By theme'), p.by_theme.length ? h('div', { class: 'col', style: { gap: '8px' } }, p.by_theme.slice(0, 10).map((t) => {
+    section('Over time', lineChart([
+      { name: 'Worth', color: VALUE, points: p.snapshots.map((x) => ({ x: x.date, y: x.total_value })) },
+      { name: 'Paid', color: PAID, points: p.snapshots.map((x) => ({ x: x.date, y: x.total_cost })) }])),
+    section('By theme', p.by_theme.length ? h('div', { class: 'col', style: { gap: '10px' } }, p.by_theme.slice(0, 10).map((t) => {
       const max = p.by_theme[0].value || 1;
-      return h('div', {}, h('div', { class: 'row small', style: { justifyContent: 'space-between' } }, h('span', {}, t.theme, h('span', { class: 'muted' }, ` · ${t.qty}`)), h('b', {}, money(t.value))), h('div', { class: 'bar' }, h('i', { style: { width: (t.value / max) * 100 + '%' } })));
-    })) : h('div', { class: 'empty small' }, 'No items yet.'))));
-  root.append(h('div', { class: 'card', style: { marginTop: '16px' } }, h('h2', {}, 'Sets & minifigs'),
-    p.holdings.length ? h('table', { class: 'list' }, h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Item'), h('th', {}, 'Theme'), h('th', {}, 'Condition'), h('th', { class: 'num' }, 'Qty'), h('th', { class: 'num' }, 'Paid'), h('th', { class: 'num' }, 'Value'), h('th', { class: 'num' }, 'Gain'))),
-      h('tbody', {}, p.holdings.map((r) => h('tr', { class: 'click', onclick: () => openItem(r.id, () => go('portfolio')) },
-        h('td', {}, img(r.image_url)), h('td', {}, h('b', {}, r.item_no), h('div', { class: 'small muted' }, r.name)), h('td', {}, r.theme || '—'),
-        h('td', {}, r.sealed ? h('span', { class: 'chip ok' }, 'sealed') : h('span', { class: 'chip' }, r.condition), ' ', r.damaged ? h('span', { class: 'chip dmg' }, 'damaged') : null),
-        h('td', { class: 'num' }, r.qty), h('td', { class: 'num' }, money(r.purchase_price)), h('td', { class: 'num' }, money(r.total_value)),
-        h('td', { class: 'num ' + (r.gain >= 0 ? 'pos' : 'neg') }, r.gain != null ? `${money(r.gain)} (${pct(r.gain_pct)})` : '—')))))
-      : h('div', { class: 'empty' }, 'Add some sets or minifigs to track their value.')));
+      return h('div', {}, h('div', { class: 'row small', style: { justifyContent: 'space-between' } }, h('span', {}, t.theme), h('b', {}, money(t.value))), h('div', { class: 'bar' }, h('i', { style: { width: (t.value / max) * 100 + '%' } })));
+    })) : h('p', { class: 'muted' }, 'Nothing yet.'))));
+  root.append(section('Sets and minifigs', p.holdings.length ? h('table', { class: 'list' }, h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'Qty'), h('th', {}, 'Item'), h('th', {}, 'Theme'), h('th', {}, 'Condition'), h('th', { class: 'num' }, 'Paid'), h('th', { class: 'num' }, 'Worth'), h('th', { class: 'num' }, 'Change'))),
+    h('tbody', {}, p.holdings.map((r) => h('tr', { class: 'click', onclick: () => openItem(r.id, () => go('portfolio')) },
+      h('td', {}, img(r.image_url)), h('td', { class: 'num qty' }, `${r.qty}x`), h('td', {}, h('div', { class: 'itemno' }, r.name || r.item_no), h('div', { class: 'sub2' }, r.item_no)), h('td', {}, r.theme || '–'),
+      h('td', {}, r.sealed ? 'Sealed' : r.condition === 'new' ? 'New' : 'Used', r.damaged ? [' ', h('span', { class: 'chip dmg' }, 'Damaged')] : null),
+      h('td', { class: 'num' }, money(r.purchase_price)), h('td', { class: 'num' }, money(r.total_value)),
+      h('td', { class: 'num ' + (r.gain >= 0 ? 'pos' : 'neg') }, r.gain != null ? pct(r.gain_pct) : '–')))))
+    : h('p', { class: 'muted' }, 'Add sets or minifigs to track what they’re worth.')));
 };
 
-// ---------------------------------------------------------------- set lookup (BrickEconomy-style)
+// ---------------------------------------------------------------- set lookup
 views.lookup = async (root, params) => {
-  root.append(viewHead('Set Lookup', 'Values, growth, retirement and forecasts for any set or minifig.'));
-  const kindSel = h('select', { style: { width: 'auto' } }, h('option', { value: 'set' }, 'Set'), h('option', { value: 'minifig' }, 'Minifig'), h('option', { value: 'part' }, 'Part'));
-  const q = h('input', { type: 'text', placeholder: 'e.g. 10305, 75192, sw0001', value: params.get('no') || '', onkeydown: (e) => { if (e.key === 'Enter') run(); } });
-  const out = h('div');
-  root.append(h('div', { class: 'card row', style: { flexWrap: 'nowrap' } }, kindSel, q, h('button', { class: 'btn primary', onclick: run }, 'Look up')), h('div', { style: { marginTop: '16px' } }, out));
+  root.append(viewHead('Set lookup', 'Price, growth, retirement and forecasts for any set or minifig.'));
+  const kindSel = h('select', { style: { width: 'auto' }, 'aria-label': 'Type' }, h('option', { value: 'set' }, 'Set'), h('option', { value: 'minifig' }, 'Minifig'), h('option', { value: 'part' }, 'Part'));
+  const q = h('input', { type: 'text', 'aria-label': 'Number', placeholder: '10305, 75192, sw0001', value: params.get('no') || '', style: { maxWidth: '320px' }, onkeydown: (e) => { if (e.key === 'Enter') run(); } });
+  const out = h('div', { style: { marginTop: '28px' } });
+  root.append(h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, kindSel, q, h('button', { class: 'btn primary', onclick: run }, 'Look up')), out);
   if (params.get('kind')) kindSel.value = params.get('kind');
   async function run() {
     const no = q.value.trim(); if (!no) return;
-    out.replaceChildren(spinner('Looking up…'));
+    out.replaceChildren(spinner('Looking it up'));
     try {
       const r = await api(`/lookup/${kindSel.value}/${encodeURIComponent(no)}`);
       const be = r.sources.brickeconomy; const pg = r.sources.price_guide;
       const valueNew = be?.value_new ?? pg?.value_new; const valueUsed = be?.value_used ?? pg?.value_used;
       out.replaceChildren(h('div', { class: 'grid2', style: { alignItems: 'start' } },
-        h('div', { class: 'card col' },
-          h('div', { class: 'row', style: { flexWrap: 'nowrap', alignItems: 'flex-start' } }, img(r.image_url, 'thumb lg'),
-            h('div', {}, h('h2', { style: { margin: 0 } }, r.name || no), h('div', { class: 'muted' }, [no, r.theme, be?.subtheme, r.year].filter(Boolean).join(' · ')),
-              be ? h('div', { style: { marginTop: '6px' } }, be.retired ? h('span', { class: 'chip warn' }, `Retired ${be.retired_date || ''}`) : h('span', { class: 'chip ok' }, 'Available at retail')) : null)),
+        h('div', { class: 'col', style: { gap: '22px' } },
+          h('div', { class: 'callout row', style: { flexWrap: 'nowrap', alignItems: 'flex-start' } }, img(r.image_url, 'thumb lg'),
+            h('div', {}, h('h2', { style: { margin: 0 } }, r.name || no), h('div', { class: 'muted' }, [no, r.theme, be?.subtheme, r.year].filter(Boolean).join(', ')),
+              be ? h('div', { style: { marginTop: '8px' } }, be.retired ? h('span', { class: 'chip warn' }, `Retired ${be.retired_date || ''}`.trim()) : h('span', { class: 'chip ok' }, 'Still sold in stores')) : null)),
           h('div', { class: 'stats', style: { margin: 0 } },
-            stat('New / sealed', money(valueNew)), stat('Used', money(valueUsed)),
-            be?.retail != null ? stat('Retail', money(be.retail), valueNew && be.retail ? h('span', { class: valueNew >= be.retail ? 'pos' : 'neg' }, pct(((valueNew - be.retail) / be.retail) * 100) + ' vs retail') : null) : null),
+            stat('New', money(valueNew)), stat('Used', money(valueUsed)),
+            be?.retail != null ? stat('Store price', money(be.retail), valueNew && be.retail ? h('span', { class: valueNew >= be.retail ? 'pos' : 'neg' }, `${pct(((valueNew - be.retail) / be.retail) * 100)} vs store`) : null) : null),
           be ? h('dl', { class: 'kv' },
-            h('dt', {}, 'Pieces'), h('dd', {}, be.pieces ?? '—'), h('dt', {}, 'Minifigs'), h('dd', {}, be.minifigs ?? '—'),
-            h('dt', {}, 'Growth (12 mo)'), h('dd', { class: be.growth_12m >= 0 ? 'pos' : 'neg' }, pct(be.growth_12m)),
-            h('dt', {}, 'Growth (last yr)'), h('dd', {}, pct(be.growth_last_year)),
-            h('dt', {}, 'Released'), h('dd', {}, be.released_date || '—'),
-            h('dt', {}, 'Forecast 2 yr'), h('dd', {}, money(be.forecast_2y)), h('dt', {}, 'Forecast 5 yr'), h('dd', {}, money(be.forecast_5y))) : null,
-          pg ? h('div', { class: 'small muted' }, `BrickLink sold (6 mo): new ${money(pg.new?.min)}–${money(pg.new?.max)}, used ${money(pg.used?.min)}–${money(pg.used?.max)}`) : null,
-          r.errors.length ? h('div', { class: 'small', style: { color: 'var(--orange)' } }, r.errors.join(' · ')) : null,
-          !Object.keys(r.sources).length && !r.errors.length ? h('div', { class: 'small muted' }, 'Add BrickEconomy / BrickLink / Rebrickable keys in Settings to see live data.') : null,
+            h('dt', {}, 'Pieces'), h('dd', {}, be.pieces ?? '–'), h('dt', {}, 'Minifigs'), h('dd', {}, be.minifigs ?? '–'),
+            h('dt', {}, 'Change, last 12 months'), h('dd', { class: be.growth_12m >= 0 ? 'pos' : 'neg' }, pct(be.growth_12m)),
+            h('dt', {}, 'Change, last year'), h('dd', {}, pct(be.growth_last_year)),
+            h('dt', {}, 'Released'), h('dd', {}, be.released_date || '–'),
+            h('dt', {}, 'Forecast in 2 years'), h('dd', {}, money(be.forecast_2y)), h('dt', {}, 'Forecast in 5 years'), h('dd', {}, money(be.forecast_5y))) : null,
+          pg ? h('p', { class: 'small muted', style: { margin: 0 } }, `Sold on BrickLink in the last 6 months: new ${money(pg.new?.min)} to ${money(pg.new?.max)}, used ${money(pg.used?.min)} to ${money(pg.used?.max)}.`) : null,
+          r.errors.length ? h('p', { class: 'small', style: { color: 'var(--red)', margin: 0 } }, r.errors.join(' ')) : null,
+          !Object.keys(r.sources).length && !r.errors.length ? h('p', { class: 'small muted', style: { margin: 0 } }, 'Connect BrickEconomy, BrickLink or Rebrickable in Settings to see prices here.') : null,
           h('div', { class: 'row' },
-            h('button', { class: 'btn primary', onclick: () => { go('scan'); setTimeout(() => { $('#manualNo').value = no; $('#manualNo').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); }, 50); } }, '+ Add to collection'),
-            h('button', { class: 'btn', onclick: async () => { await api('/wishlist', { method: 'POST', body: { kind: kindSel.value, item_no: no, name: r.name, image_url: r.image_url } }); toast('Added to wishlist'); } }, '♡ Wishlist'),
-            kindSel.value === 'set' ? h('a', { class: 'btn', href: `#/build?no=${encodeURIComponent(no)}` }, 'Build check') : null)),
-        h('div', { class: 'col' },
-          h('div', { class: 'card' }, h('h2', {}, 'Price history'), lineChart(be?.history?.length
-            ? [{ name: 'New (BrickEconomy)', color: '#f2cd37', points: be.history.map((x) => ({ x: x.date, y: x.value })) }]
-            : [{ name: 'New', color: '#f2cd37', points: r.history.map((x) => ({ x: x.date, y: x.value_new })) }, { name: 'Used', color: '#4c8dff', points: r.history.map((x) => ({ x: x.date, y: x.value_used })) }])),
-          h('div', { class: 'card' }, h('h2', {}, 'You own'), r.owned.length ? h('div', { class: 'col small' }, r.owned.map((o) => h('div', { class: 'row', style: { justifyContent: 'space-between' } },
-            h('span', {}, `${o.qty}× ${o.condition}${o.damaged ? ' (damaged)' : ''}${o.color_name ? ' · ' + o.color_name : ''}`), h('span', { class: 'chip' }, '📍 ', o.location || 'Unsorted')))) : h('div', { class: 'muted small' }, 'Not in your collection.')))));
-    } catch (e) { out.replaceChildren(h('div', { class: 'card', style: { color: 'var(--red)' } }, e.message)); }
+            h('button', { class: 'btn primary', onclick: () => { go('scan'); setTimeout(() => { const m = $('#manualNo'); if (m) { m.value = no; m.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); } }, 80); } }, 'Add to inventory'),
+            h('button', { class: 'btn', onclick: async () => { await api('/wishlist', { method: 'POST', body: { kind: kindSel.value, item_no: no, name: r.name, image_url: r.image_url } }); toast('Added to your wishlist.'); } }, 'Add to wishlist'),
+            kindSel.value === 'set' ? h('a', { class: 'btn ghost', href: `#/build?no=${encodeURIComponent(no)}` }, 'Check if I can build it') : null)),
+        h('div', { class: 'col', style: { gap: '28px' } },
+          section('Price history', lineChart(be?.history?.length
+            ? [{ name: 'New, from BrickEconomy', color: VALUE, points: be.history.map((x) => ({ x: x.date, y: x.value })) }]
+            : [{ name: 'New', color: VALUE, points: r.history.map((x) => ({ x: x.date, y: x.value_new })) }, { name: 'Used', color: PAID, points: r.history.map((x) => ({ x: x.date, y: x.value_used })) }])),
+          section('In your collection', r.owned.length ? h('ul', { class: 'todo' }, r.owned.map((o) => h('li', {},
+            h('span', {}, h('span', { class: 'qty' }, `${o.qty}x `), o.condition === 'new' ? 'new' : 'used', o.damaged ? ', damaged' : '', o.color_name ? `, ${o.color_name}` : ''), h('span', { class: 'muted' }, o.location || 'Unsorted'))))
+            : h('p', { class: 'muted' }, 'You don’t own this yet.')))));
+    } catch (e) { out.replaceChildren(h('p', { style: { color: 'var(--red)' } }, e.message)); }
   }
   if (q.value) run();
 };
 
 // ---------------------------------------------------------------- build check
 views.build = async (root, params) => {
-  root.append(viewHead('Build Check', 'Can you build a set from your loose parts? Shows what\'s missing and which drawers to pull from. Needs a Rebrickable key.'));
-  const q = h('input', { type: 'text', placeholder: 'Set number, e.g. 31120', value: params.get('no') || '', onkeydown: (e) => { if (e.key === 'Enter') run(); } });
-  const out = h('div');
-  root.append(h('div', { class: 'card row', style: { flexWrap: 'nowrap' } }, q, h('button', { class: 'btn primary', onclick: run }, 'Check'),
-    h('button', { class: 'btn', onclick: partout, title: 'Add every part from this set into your inventory, placed automatically' }, 'Part out into inventory')), h('div', { style: { marginTop: '16px' } }, out));
+  root.append(viewHead('Build check', 'See how much of a set you could build from your loose parts, and which drawers to pull from. Needs Rebrickable.'));
+  const q = h('input', { type: 'text', 'aria-label': 'Set number', placeholder: 'Set number, like 31120', value: params.get('no') || '', style: { maxWidth: '320px' }, onkeydown: (e) => { if (e.key === 'Enter') run(); } });
+  const out = h('div', { style: { marginTop: '28px' } });
+  root.append(h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, q, h('button', { class: 'btn primary', onclick: run }, 'Check'),
+    h('button', { class: 'btn', onclick: partout, title: 'Adds every part from this set to your inventory and files each one' }, 'Part it out')), out);
   async function partout() {
     const no = q.value.trim(); if (!no) return;
-    if (!confirm(`Add all parts of set ${no} to your inventory (as loose parts, placed automatically)?`)) return;
-    try { const r = await api(`/sets/${encodeURIComponent(no)}/partout`, { method: 'POST', body: { condition: 'used' } }); toast(`Added ${r.lots} lots, ${r.placed} placed`); } catch (e) { fail(e); }
+    if (!confirm(`Add every part from set ${no} to your inventory as loose parts? Each one is filed in a drawer.`)) return;
+    try { const r = await api(`/sets/${encodeURIComponent(no)}/partout`, { method: 'POST', body: { condition: 'used' } }); toast(`Added ${plural(r.lots, 'lot')}, ${r.placed} filed in drawers.`); } catch (e) { fail(e); }
   }
   async function run() {
     const no = q.value.trim(); if (!no) return;
-    out.replaceChildren(spinner('Checking parts…'));
+    out.replaceChildren(spinner('Checking your parts'));
     try {
       const r = await api(`/sets/${encodeURIComponent(no)}/buildcheck`);
       const lines = [...r.lines].sort((a, b) => b.missing - a.missing);
-      out.replaceChildren(h('div', { class: 'card' },
-        h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', { style: { margin: 0 } }, `${r.set}: ${r.percent}% buildable`), h('span', { class: 'muted' }, `${r.have} of ${r.need} pieces · ${r.missing} missing`)),
-        h('div', { class: 'bar', style: { margin: '12px 0 16px' } }, h('i', { style: { width: r.percent + '%' } })),
-        h('table', { class: 'list' }, h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Part'), h('th', {}, 'Color'), h('th', { class: 'num' }, 'Need'), h('th', { class: 'num' }, 'Have'), h('th', {}, 'Pull from'))),
-          h('tbody', {}, lines.map((l) => h('tr', {}, h('td', {}, img(l.image_url)), h('td', {}, h('b', {}, l.item_no), h('div', { class: 'small muted' }, l.name)), h('td', {}, l.color_name || ''),
-            h('td', { class: 'num' }, l.need), h('td', { class: 'num ' + (l.missing ? 'neg' : 'pos') }, l.have), h('td', { class: 'small' }, l.where.join(', ') || (l.missing ? h('span', { class: 'chip dmg' }, `missing ${l.missing}`) : ''))))))));
-    } catch (e) { out.replaceChildren(h('div', { class: 'card', style: { color: 'var(--red)' } }, e.message)); }
+      out.replaceChildren(
+        h('p', { class: 'lede' }, 'You have ', h('b', {}, `${r.percent}%`), ` of set ${r.set}: ${r.have} of ${r.need} pieces, ${r.missing} missing.`),
+        h('div', { class: 'bar', style: { margin: '-12px 0 28px', maxWidth: '520px' } }, h('i', { style: { width: r.percent + '%' } })),
+        h('table', { class: 'list' }, h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'Need'), h('th', { class: 'num' }, 'Have'), h('th', {}, 'Piece'), h('th', {}, 'Pull from'))),
+          h('tbody', {}, lines.map((l) => h('tr', {}, h('td', {}, img(l.image_url)), h('td', { class: 'num qty' }, `${l.need}x`), h('td', { class: 'num ' + (l.missing ? 'neg' : 'pos') }, l.have),
+            h('td', {}, h('div', { class: 'itemno' }, [l.color_name, l.name].filter(Boolean).join(' ')), h('div', { class: 'sub2' }, l.item_no)),
+            h('td', { class: 'small' }, l.where.join(', ') || (l.missing ? h('span', { class: 'chip dmg' }, `${l.missing} missing`) : '')))))));
+    } catch (e) { out.replaceChildren(h('p', { style: { color: 'var(--red)' } }, e.message)); }
   }
   if (q.value) run();
 };
 
 // ---------------------------------------------------------------- wishlist
 views.wishlist = async (root) => {
-  root.append(viewHead('Wishlist', 'Sets you want, with target prices. Highlights anything at or below your target.',
-    h('button', { class: 'btn', onclick: async (e) => { e.currentTarget.disabled = true; try { const r = await api('/wishlist/refresh', { method: 'POST' }); if (r.errors.length) toast(r.errors[0], true); go('wishlist'); } catch (er) { fail(er); } } }, '↻ Refresh prices')));
+  root.append(viewHead('Wishlist', 'Sets you want and the price you’d pay. Anything at or under your price is marked.',
+    h('button', { class: 'btn', onclick: async (e) => { e.currentTarget.disabled = true; try { const r = await api('/wishlist/refresh', { method: 'POST' }); if (r.errors.length) toast(r.errors[0], true); go('wishlist'); } catch (er) { fail(er); } } }, 'Update prices')));
   const v = { kind: 'set', item_no: '', target_price: '' };
-  root.append(h('div', { class: 'card row', style: { flexWrap: 'nowrap' } },
-    h('select', { style: { width: 'auto' }, onchange: (e) => { v.kind = e.target.value; } }, h('option', { value: 'set' }, 'Set'), h('option', { value: 'minifig' }, 'Minifig'), h('option', { value: 'part' }, 'Part')),
-    h('input', { type: 'text', placeholder: 'Number', oninput: (e) => { v.item_no = e.target.value.trim(); } }),
-    h('input', { type: 'number', placeholder: 'Target price', step: '0.01', style: { maxWidth: '160px' }, oninput: (e) => { v.target_price = e.target.value; } }),
-    h('button', { class: 'btn primary', onclick: async () => { if (!v.item_no) return; try { await api('/wishlist', { method: 'POST', body: v }); go('wishlist'); } catch (e) { fail(e); } } }, 'Add')));
+  root.append(h('div', { class: 'row', style: { flexWrap: 'nowrap', marginBottom: '28px' } },
+    h('select', { style: { width: 'auto' }, 'aria-label': 'Type', onchange: (e) => { v.kind = e.target.value; } }, h('option', { value: 'set' }, 'Set'), h('option', { value: 'minifig' }, 'Minifig'), h('option', { value: 'part' }, 'Part')),
+    h('input', { type: 'text', 'aria-label': 'Number', placeholder: 'Number', style: { maxWidth: '220px' }, oninput: (e) => { v.item_no = e.target.value.trim(); } }),
+    h('input', { type: 'number', 'aria-label': 'Your price', placeholder: 'Your price', step: '0.01', style: { maxWidth: '160px' }, oninput: (e) => { v.target_price = e.target.value; } }),
+    h('button', { class: 'btn primary', onclick: async () => { if (!v.item_no) return; try { await api('/wishlist', { method: 'POST', body: v }); go('wishlist'); } catch (e) { fail(e); } } }, 'Add to wishlist')));
   const rows = await api('/wishlist');
-  root.append(h('div', { class: 'card', style: { marginTop: '16px' } }, rows.length ? h('table', { class: 'list' },
-    h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Item'), h('th', {}, 'Status'), h('th', { class: 'num' }, 'Retail'), h('th', { class: 'num' }, 'Market'), h('th', { class: 'num' }, 'Target'), h('th', {}, ''))),
+  root.append(rows.length ? h('table', { class: 'list' },
+    h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Item'), h('th', {}, 'Status'), h('th', { class: 'num' }, 'Store price'), h('th', { class: 'num' }, 'Market'), h('th', { class: 'num' }, 'Your price'), h('th', {}, ''))),
     h('tbody', {}, rows.map((w) => {
       const deal = w.target_price && w.current_price && w.current_price <= w.target_price;
-      return h('tr', {}, h('td', {}, img(w.image_url)), h('td', {}, h('a', { href: `#/lookup?kind=${w.kind}&no=${encodeURIComponent(w.item_no)}` }, h('b', {}, w.item_no)), h('div', { class: 'small muted' }, w.name || '')),
-        h('td', {}, w.retiring ? h('span', { class: 'chip' + (/retired/i.test(w.retiring) ? ' warn' : '') }, w.retiring) : '—', deal ? h('span', { class: 'chip ok' }, ' at target!') : null),
+      return h('tr', {}, h('td', {}, img(w.image_url)), h('td', {}, h('a', { class: 'itemno', href: `#/lookup?kind=${w.kind}&no=${encodeURIComponent(w.item_no)}` }, w.name || w.item_no), h('div', { class: 'sub2' }, w.item_no)),
+        h('td', {}, deal ? h('span', { class: 'chip ok' }, 'At your price') : null, ' ', w.retiring ? h('span', { class: 'chip' + (/retired/i.test(w.retiring) ? ' warn' : '') }, w.retiring) : null),
         h('td', { class: 'num' }, money(w.retail_price)), h('td', { class: 'num' }, money(w.current_price)), h('td', { class: 'num' }, money(w.target_price)),
-        h('td', {}, h('button', { class: 'btn sm ghost', onclick: async () => { await api('/wishlist/' + w.id, { method: 'DELETE' }); go('wishlist'); } }, '✕')));
-    }))) : h('div', { class: 'empty' }, h('div', { class: 'big' }, '♡'), 'Nothing on your wishlist yet.')));
+        h('td', {}, h('button', { class: 'btn sm ghost', onclick: async () => { await api('/wishlist/' + w.id, { method: 'DELETE' }); go('wishlist'); } }, 'Remove')));
+    }))) : h('div', { class: 'empty' }, h('p', {}, 'Your wishlist is empty. Add a set number above.')));
 };
 
 // ---------------------------------------------------------------- Claude
 const chatState = { id: null, log: [] };
 views.claude = async (root) => {
-  root.append(viewHead('Ask Claude', 'Ask about your collection, where things are, what to sort next, or what something is worth. Claude can tag damage and move items for you.',
-    h('button', { class: 'btn', onclick: async () => { if (chatState.id) await api('/chat/' + chatState.id, { method: 'DELETE' }); chatState.id = null; chatState.log = []; go('claude'); } }, 'New chat')));
+  root.append(viewHead('Ask Claude', 'Claude can look through your inventory and storage, check values, mark damage and move pieces.',
+    chatState.log.length ? h('button', { class: 'btn', onclick: async () => { if (chatState.id) await api('/chat/' + chatState.id, { method: 'DELETE' }); chatState.id = null; chatState.log = []; go('claude'); } }, 'New conversation') : null));
   if (!meta.keys.anthropic) {
-    root.append(h('div', { class: 'card empty' }, h('div', { class: 'big' }, '✦'), 'Add your Anthropic API key in Settings to chat with Claude.', h('div', { style: { marginTop: '12px' } }, h('a', { class: 'btn primary', href: '#/settings' }, 'Open Settings'))));
+    root.append(h('div', { class: 'empty' }, h('p', {}, 'Add your Anthropic API key in Settings to use Claude.'), h('a', { class: 'btn primary', href: '#/settings' }, 'Open Settings')));
     return;
   }
-  const log = h('div', { class: 'chat-log' });
-  const box = h('textarea', { placeholder: 'e.g. Where are my red 1x2 plates?', rows: 1, onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } } });
-  const sendBtn = h('button', { class: 'btn primary', onclick: send }, 'Send');
+  const log = h('div', { class: 'chat-log', 'aria-live': 'polite' });
+  const box = h('textarea', { 'aria-label': 'Message', placeholder: 'Ask about your collection', rows: 1, onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } } });
+  const sendBtn = h('button', { class: 'btn primary', onclick: () => send() }, 'Send');
   root.append(h('div', { class: 'chat' }, log, h('div', { class: 'chat-input' }, box, sendBtn)));
   const render = () => {
-    log.replaceChildren(...(chatState.log.length ? chatState.log.map((m) => h('div', { class: 'msg ' + m.role }, m.text)) : [h('div', { class: 'col', style: { margin: 'auto', alignItems: 'center' } },
-      h('div', { class: 'muted' }, 'Try one of these:'),
-      h('div', { class: 'suggestions' }, ['Where are my red 1x2 plates?', 'What are my 5 most valuable items?', 'Which drawers are almost full?', 'Which organization style fits my collection best?', 'List everything I\'ve tagged as damaged', 'Where should a Technic pin go?'].map((s) => h('button', { onclick: () => { box.value = s; send(); } }, s))))]));
+    log.replaceChildren(...(chatState.log.length ? chatState.log.map((m) => h('div', { class: 'msg ' + m.role }, m.text)) : [h('div', { class: 'col', style: { gap: '6px' } },
+      h('h3', { style: { margin: 0 } }, 'Try asking'),
+      h('div', { class: 'suggestions' }, ['Where are my red 1x2 plates?', 'What are my five most valuable sets?', 'Which drawers are almost full?', 'Which sorting style suits my collection?', 'Show everything I’ve marked as damaged', 'Where should a Technic pin go?'].map((s) => h('button', { onclick: () => { box.value = s; send(); } }, s))))]));
     log.scrollTop = log.scrollHeight;
   };
   async function send() {
     const text = box.value.trim(); if (!text) return;
     box.value = ''; chatState.log.push({ role: 'user', text }); render();
-    const thinking = h('div', { class: 'msg bot' }, spinner('Thinking…')); log.append(thinking); log.scrollTop = log.scrollHeight;
+    const thinking = h('div', { class: 'msg bot' }, spinner('Thinking')); log.append(thinking); log.scrollTop = log.scrollHeight;
     sendBtn.disabled = true;
     try {
       const r = await api('/chat', { method: 'POST', body: { conversation_id: chatState.id, message: text } });
       chatState.id = r.conversation_id;
+      for (const a of r.actions || []) chatState.log.push({ role: 'sys', text: a.tool === 'move_item' ? (a.result.location ? `Moved item ${a.input.item_id} to ${a.result.location}` : a.result.error) : `${a.input.damaged ? 'Marked' : 'Cleared damage on'} item ${a.input.item_id}${a.result.moved_to ? ` and moved it to ${a.result.moved_to}` : ''}` });
       chatState.log.push({ role: 'bot', text: r.text });
-      for (const a of r.actions || []) chatState.log.push({ role: 'sys', text: a.tool === 'move_item' ? `Moved item #${a.input.item_id} → ${a.result.location || a.result.error}` : `Item #${a.input.item_id}: ${a.input.damaged ? 'tagged damaged' : 'damage cleared'}${a.result.moved_to ? ` · moved to ${a.result.moved_to}` : ''}` });
-    } catch (e) { chatState.log.push({ role: 'sys', text: '⚠ ' + e.message }); }
+    } catch (e) { chatState.log.push({ role: 'sys err', text: e.message }); }
     sendBtn.disabled = false; render(); box.focus();
   }
   render();
@@ -848,68 +897,74 @@ views.claude = async (root) => {
 
 // ---------------------------------------------------------------- settings
 views.settings = async (root) => {
-  root.append(viewHead('Settings', 'API keys are stored on this Mac only (encrypted with your Keychain in the desktop app).'));
+  root.append(viewHead('Settings', 'Keys stay on this Mac. The desktop app encrypts them with your Keychain.'));
   const s = await api('/settings');
   const v = { ...s };
-  const key = (k, label, help, link) => fld(label, h('div', { class: 'col', style: { gap: '4px' } },
-    h('input', { type: 'password', value: s[k] || '', placeholder: 'not set', autocomplete: 'off', oninput: (e) => { v[k] = e.target.value; } }),
-    h('span', { class: 'small muted', style: { textTransform: 'none', letterSpacing: 0 } }, help, link ? [' ', h('a', { href: link, target: '_blank' }, 'Get one ↗')] : null)));
+  const key = (k, label, help) => fld(label, h('div', { class: 'col', style: { gap: '4px' } },
+    h('input', { type: 'password', value: s[k] || '', placeholder: 'Not set', autocomplete: 'off', oninput: (e) => { v[k] = e.target.value; } }),
+    help ? h('span', { class: 'small muted', style: { fontWeight: 400 } }, help) : null));
   const test = (svc) => h('button', { class: 'btn sm', onclick: async (e) => {
-    const b = e.currentTarget; b.disabled = true; b.textContent = 'Testing…';
-    try { await save(true); await api('/settings/test/' + svc, { method: 'POST' }); toast(`${svc}: connected ✓`); } catch (er) { fail(er); }
-    b.disabled = false; b.textContent = 'Test';
-  } }, 'Test');
-  async function save(quiet) { await api('/settings', { method: 'PUT', body: v }); await loadMeta(); if (!quiet) toast('Settings saved'); }
+    const b = e.currentTarget; b.disabled = true; b.textContent = 'Testing';
+    try { await save(true); await api('/settings/test/' + svc, { method: 'POST' }); toast('Connected.'); } catch (er) { fail(er); }
+    b.disabled = false; b.textContent = 'Test connection';
+  } }, 'Test connection');
+  async function save(quiet) { await api('/settings', { method: 'PUT', body: v }); await loadMeta(); if (!quiet) toast('Settings saved.'); }
+  const link = (href, text) => h('a', { href, target: '_blank' }, text);
+  const note = (...kids) => h('p', { class: 'muted', style: { margin: 0 } }, kids);
 
   root.append(h('div', { class: 'grid2', style: { alignItems: 'start' } },
-    h('div', { class: 'col' },
-      h('div', { class: 'card col' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', { style: { margin: 0 } }, '✦ Claude (Anthropic)'), test('anthropic')),
-        key('anthropic_key', 'API key', 'Powers Ask Claude and photo color/damage checks.', 'https://console.anthropic.com/'),
-        h('div', { class: 'grid2' },
-          fld('Model', h('input', { type: 'text', value: s.claude_model, oninput: (e) => { v.claude_model = e.target.value.trim(); } })),
-          fld('Effort', h('select', { onchange: (e) => { v.claude_effort = e.target.value; } }, ['low', 'medium', 'high'].map((x) => h('option', { selected: s.claude_effort === x }, x)))))),
-      h('div', { class: 'card col' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', { style: { margin: 0 } }, '⌖ Brickognize'), test('brickognize')),
-        h('div', { class: 'small muted' }, 'Free image recognition — no key needed.')),
-      h('div', { class: 'card col' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', { style: { margin: 0 } }, '⌕ Rebrickable'), test('rebrickable')),
-        key('rebrickable_key', 'API key', 'Part categories, set part lists, part-outs and build checks. Free.', 'https://rebrickable.com/api/'))),
-    h('div', { class: 'col' },
-      h('div', { class: 'card col' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', { style: { margin: 0 } }, '↗ BrickEconomy'), test('brickeconomy')),
-        key('brickeconomy_key', 'API key', 'Set & minifig values, growth, retirement, forecasts. Requires BrickEconomy Premium.', 'https://www.brickeconomy.com/')),
-      h('div', { class: 'card col' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', { style: { margin: 0 } }, '$ BrickLink'), test('bricklink')),
-        h('div', { class: 'small muted' }, 'Price guide for parts, sets and minifigs. Register a consumer, then create an access token for IP 0.0.0.0.'),
-        h('div', { class: 'grid2' }, key('bricklink_consumer_key', 'Consumer key', ''), key('bricklink_consumer_secret', 'Consumer secret', '')),
-        h('div', { class: 'grid2' }, key('bricklink_token', 'Token value', ''), key('bricklink_token_secret', 'Token secret', '')),
-        h('a', { class: 'small', href: 'https://www.bricklink.com/v2/api/register_consumer.page', target: '_blank' }, 'BrickLink API registration ↗')),
-      h('div', { class: 'card col' }, h('h2', { style: { margin: 0 } }, 'Preferences'),
-        h('div', { class: 'grid2' },
-          fld('Currency', h('select', { onchange: (e) => { v.currency = e.target.value; } }, ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'MXN', 'JPY', 'CHF', 'SEK', 'DKK', 'NOK', 'PLN', 'NZD'].map((c) => h('option', { selected: s.currency === c }, c)))),
-          fld('Damaged value discount', h('div', { class: 'row', style: { flexWrap: 'nowrap', gap: '6px' } }, ['minor', 'moderate', 'severe'].map((sev) =>
-            h('input', { type: 'number', min: 0, max: 100, title: sev, value: Math.round((s.damage_discounts[sev] ?? 0) * 100), oninput: (e) => { v.damage_discounts = { ...v.damage_discounts, [sev]: Number(e.target.value) / 100 }; } }))))),
-        h('div', { class: 'small muted' }, 'Discount % for minor / moderate / severe damage.'),
-        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.route_damaged, onchange: (e) => { v.route_damaged = e.target.checked; } }), 'Route damaged pieces to the damaged/repair bin'),
-        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.auto_value, onchange: (e) => { v.auto_value = e.target.checked; } }), 'Look up value automatically when adding items')),
-      h('div', { class: 'card col' }, h('h2', { style: { margin: 0 } }, 'Backup'),
-        h('div', { class: 'row' }, h('a', { class: 'btn', href: '/api/export.json', download: true }, 'Export everything (JSON)'), h('a', { class: 'btn', href: '/api/export/bricklink.xml', download: true }, 'BrickLink XML'), h('a', { class: 'btn', href: '/api/export.csv', download: true }, 'CSV')),
-        h('label', { class: 'btn', style: { alignSelf: 'flex-start' } }, 'Import JSON backup…', h('input', { type: 'file', accept: 'application/json', style: { display: 'none' }, onchange: async (e) => {
-          const f = e.target.files[0]; if (!f) return;
-          try {
-            const data = JSON.parse(await f.text());
-            data.replace = confirm('Replace your current collection with this backup? (Cancel = merge into it)');
-            const r = await api('/import', { method: 'POST', body: data }); toast(`Imported ${r.items} items`);
-          } catch (er) { fail(er); }
-        } })))),
-  ));
-  root.append(h('div', { class: 'row', style: { marginTop: '16px' } }, h('button', { class: 'btn primary', onclick: () => save() }, 'Save settings')));
+    h('div', {},
+      section('Claude', actions(test('anthropic')),
+        h('div', { class: 'col' }, note('Answers questions about your collection and checks photos for color and damage. ', link('https://console.anthropic.com/', 'Get a key')),
+          key('anthropic_key', 'API key'),
+          h('div', { class: 'grid2', style: { gap: '12px' } },
+            fld('Model', h('input', { type: 'text', value: s.claude_model, oninput: (e) => { v.claude_model = e.target.value.trim(); } })),
+            fld('Effort', h('select', { onchange: (e) => { v.claude_effort = e.target.value; } }, [['low', 'Low, fastest'], ['medium', 'Medium'], ['high', 'High, most careful']].map(([x, l]) => h('option', { value: x, selected: s.claude_effort === x }, l))))))),
+      section('Brickognize', actions(test('brickognize')), note('Identifies pieces from photos. Free, no key needed.')),
+      section('Rebrickable', actions(test('rebrickable')),
+        h('div', { class: 'col' }, note('Part names and categories, set part lists, part-outs and build checks. Free. ', link('https://rebrickable.com/api/', 'Get a key')),
+          key('rebrickable_key', 'API key')))),
+    h('div', {},
+      section('BrickEconomy', actions(test('brickeconomy')),
+        h('div', { class: 'col' }, note('Set and minifig prices, growth, retirement dates and forecasts. Needs BrickEconomy Premium.'),
+          key('brickeconomy_key', 'API key'))),
+      section('BrickLink', actions(test('bricklink')),
+        h('div', { class: 'col' }, note('Recent sale prices for parts, sets and minifigs. ', link('https://www.bricklink.com/v2/api/register_consumer.page', 'Register'), ', then create an access token for IP address 0.0.0.0.'),
+          h('div', { class: 'grid2', style: { gap: '12px' } }, key('bricklink_consumer_key', 'Consumer key'), key('bricklink_consumer_secret', 'Consumer secret')),
+          h('div', { class: 'grid2', style: { gap: '12px' } }, key('bricklink_token', 'Token'), key('bricklink_token_secret', 'Token secret')))),
+      section('Preferences',
+        h('div', { class: 'col' },
+          fld('Currency', h('select', { style: { maxWidth: '160px' }, onchange: (e) => { v.currency = e.target.value; } }, ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'MXN', 'JPY', 'CHF', 'SEK', 'DKK', 'NOK', 'PLN', 'NZD'].map((c) => h('option', { selected: s.currency === c }, c)))),
+          h('p', { class: 'small', style: { margin: '4px 0 -6px', fontWeight: 600, color: 'var(--ink-2)' } }, 'Lower the value of damaged pieces by'),
+          h('div', { class: 'grid3' }, ['minor', 'moderate', 'severe'].map((sev) => fld(`${sev[0].toUpperCase() + sev.slice(1)} damage, %`,
+            h('input', { type: 'number', min: 0, max: 100, value: Math.round((s.damage_discounts?.[sev] ?? 0) * 100), oninput: (e) => { v.damage_discounts = { ...v.damage_discounts, [sev]: Number(e.target.value) / 100 }; } })))),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.route_damaged, onchange: (e) => { v.route_damaged = e.target.checked; } }), 'Send damaged pieces to the repair bin'),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.auto_value, onchange: (e) => { v.auto_value = e.target.checked; } }), 'Look up the value when adding a piece'))),
+      section('Backup',
+        h('div', { class: 'col' },
+          h('div', { class: 'row' }, h('a', { class: 'btn', href: '/api/export.json', download: true }, 'Back up everything'), h('a', { class: 'btn', href: '/api/export/bricklink.xml', download: true }, 'BrickLink XML'), h('a', { class: 'btn', href: '/api/export.csv', download: true }, 'CSV')),
+          h('label', { class: 'btn', style: { alignSelf: 'flex-start' } }, 'Restore a backup', h('input', { type: 'file', accept: 'application/json', style: { display: 'none' }, onchange: async (e) => {
+            const f = e.target.files[0]; if (!f) return;
+            try {
+              const data = JSON.parse(await f.text());
+              data.replace = confirm('Replace your collection with this backup? Choose Cancel to merge it into your collection instead.');
+              const r = await api('/import', { method: 'POST', body: data }); toast(`Restored ${plural(r.items, 'item')}.`);
+            } catch (er) { fail(er); }
+          } })))))));
+  root.append(h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => save() }, 'Save settings')));
 };
 
 // ================================================================ router
 async function loadMeta() {
   meta = await api('/meta');
-  $('#keystatus').replaceChildren(...[['anthropic', 'Claude'], ['rebrickable', 'Rebrickable'], ['brickeconomy', 'BrickEconomy'], ['bricklink', 'BrickLink']].map(([k, l]) =>
-    h('div', {}, h('span', { class: 'keydot' + (meta.keys[k] ? ' on' : '') }), l)));
+  const on = [['anthropic', 'Claude'], ['rebrickable', 'Rebrickable'], ['brickeconomy', 'BrickEconomy'], ['bricklink', 'BrickLink']].filter(([k]) => meta.keys[k]).map(([, l]) => l);
+  $('#keystatus').replaceChildren(on.length ? h('span', {}, 'Connected to ', h('b', {}, on.join(', '))) : h('a', { href: '#/settings' }, 'Connect price and catalog services'));
 }
 
-function go(view, query = '') { location.hash = `#/${view}${query}`; if (location.hash === `#/${view}${query}`) route(); }
+function go(view, query = '') {
+  const target = `#/${view}${query}`;
+  if (location.hash === target) route(); else location.hash = target;
+}
 
 let routing = 0;
 async function route() {
@@ -918,11 +973,10 @@ async function route() {
   const name = views[path] ? path : 'dashboard';
   if (name !== 'scan') stopCamera();
   closeSheet();
-  document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === name));
-  const root = $('#view');
+  document.querySelectorAll('#nav a').forEach((a) => { const on = a.dataset.view === name; a.classList.toggle('active', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   const fresh = h('div');
-  root.replaceChildren(fresh);
-  try { await views[name](fresh, new URLSearchParams(qs || '')); } catch (e) { if (token === routing) fresh.append(h('div', { class: 'card', style: { color: 'var(--red)' } }, e.message)); }
+  $('#view').replaceChildren(fresh);
+  try { await views[name](fresh, new URLSearchParams(qs || '')); } catch (e) { if (token === routing) fresh.append(h('p', { style: { color: 'var(--red)' } }, e.message)); }
   $('#main').scrollTop = 0;
 }
 

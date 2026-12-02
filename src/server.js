@@ -83,7 +83,8 @@ function snapshot() {
 function storageTree() {
   const units = db.all(`SELECT u.*, (SELECT COUNT(*) FROM items i WHERE i.storage_id=u.id) lots,
     (SELECT COALESCE(SUM(qty),0) FROM items i WHERE i.storage_id=u.id) pieces,
-    (SELECT COUNT(*) FROM storage_units c WHERE c.parent_id=u.id) children
+    (SELECT COUNT(*) FROM storage_units c WHERE c.parent_id=u.id) children,
+    (SELECT GROUP_CONCAT(cid) FROM (SELECT DISTINCT COALESCE(i.color_id, -1) cid FROM items i WHERE i.storage_id=u.id LIMIT 12)) colors
     FROM storage_units u ORDER BY sort_order, id`).map(hydrate);
   for (const u of units) u.path = unitPath(u.id);
   return units;
@@ -238,7 +239,7 @@ export function createApp() {
     const { id, merged } = insertItem(body);
     if (suggestion?.unit) applyPlacement(id, suggestion);
     const item = getItem(id);
-    logActivity('add', `${item.qty}× ${item.item_no} ${item.name || ''}${item.color_name ? ' (' + item.color_name + ')' : ''} → ${item.location || 'Unsorted'}`);
+    logActivity('add', `Added ${item.qty}x ${item.color_name ? item.color_name + ' ' : ''}${item.name || item.item_no} to ${item.location || 'Unsorted'}`);
     let value = null;
     if (getSetting('auto_value', true) && item.current_value == null) {
       value = await refreshValue(item).catch(() => null);
@@ -260,7 +261,7 @@ export function createApp() {
     const cols = Object.keys(item);
     if (cols.length) db.run(`UPDATE items SET ${cols.map((c) => c + '=?').join(',')}, updated_at=datetime('now') WHERE id=?`, ...cols.map((c) => item[c]), before.id);
     const after = getItem(before.id);
-    if (before.damaged !== after.damaged) logActivity('damage', `${after.item_no} ${after.name || ''}: ${after.damaged ? 'tagged damaged' : 'damage cleared'}`);
+    if (before.damaged !== after.damaged) logActivity('damage', `${after.damaged ? 'Marked' : 'Cleared damage on'} ${after.name || after.item_no}${after.damaged ? ' as damaged' : ''}`);
     // Re-check placement when something that affects it changed (e.g. damage).
     const suggestion = suggestLocation(after, { excludeItemId: after.id });
     const needsMove = suggestion.unit && suggestion.unit.id !== after.storage_id && (before.damaged !== after.damaged);
@@ -270,7 +271,7 @@ export function createApp() {
   app.delete('/api/items/:id', (req, res) => {
     const i = getItem(req.params.id);
     db.run('DELETE FROM items WHERE id=?', req.params.id);
-    if (i) logActivity('remove', `${i.item_no} ${i.name || ''}`);
+    if (i) logActivity('remove', `Removed ${i.name || i.item_no}`);
     res.json({ ok: true });
   });
 
@@ -286,7 +287,7 @@ export function createApp() {
       if (!s.unit) return res.status(409).json({ error: s.reason, suggestion: s });
       applyPlacement(item.id, s);
     }
-    logActivity('move', `${item.item_no} ${item.name || ''} → ${s.path}`);
+    logActivity('move', `Moved ${item.name || item.item_no} to ${s.path}`);
     res.json({ item: getItem(item.id), suggestion: s });
   });
 
@@ -360,7 +361,7 @@ export function createApp() {
     const plan = planReorganize(s);
     applyReorganize(plan);
     setSetting('org_strategy', s);
-    logActivity('reorganize', `Switched to "${STRATEGIES[s].label}" — ${plan.moves.length} moves`);
+    logActivity('reorganize', `Switched sorting style to ${STRATEGIES[s].label.toLowerCase()} (${plan.moves.length} moves)`);
     res.json({ ok: true, moves: plan.moves.length, unplaced: plan.unplaced.length });
   });
 
@@ -390,7 +391,7 @@ export function createApp() {
         if (s.unit) { applyPlacement(id, s); placed++; }
       }
     });
-    logActivity('partout', `Parted out ${setNo}: ${parts.length} lots`);
+    logActivity('partout', `Parted out set ${setNo} into ${parts.length} lots`);
     res.json({ lots: parts.length, placed });
   }));
 

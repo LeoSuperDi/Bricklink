@@ -156,7 +156,7 @@ async function runTool(name, input) {
       db.run("UPDATE items SET damaged=?, damage_tags=?, damage_severity=?, damage_notes=COALESCE(?, damage_notes), updated_at=datetime('now') WHERE id=?",
         input.damaged ? 1 : 0, JSON.stringify(input.damaged ? (input.tags || item.damage_tags || []) : []),
         input.damaged ? (input.severity || item.damage_severity || 'moderate') : null, input.notes ?? null, item.id);
-      logActivity('damage', `${item.item_no} ${item.name}: ${input.damaged ? 'tagged damaged' : 'damage cleared'} (via Claude)`);
+      logActivity('damage', `Claude ${input.damaged ? 'marked' : 'cleared damage on'} ${item.item_no} ${item.name || ''}${input.damaged ? ' as damaged' : ''}`);
       let movedTo = null;
       if (input.move_to_damaged_bin && input.damaged) {
         const s = suggestLocation({ ...item, damaged: true }, { excludeItemId: item.id });
@@ -170,13 +170,13 @@ async function runTool(name, input) {
       if (input.storage_id) {
         if (!db.get('SELECT id FROM storage_units WHERE id = ?', input.storage_id)) return { error: 'No such storage unit' };
         db.run("UPDATE items SET storage_id=?, updated_at=datetime('now') WHERE id=?", input.storage_id, item.id);
-        logActivity('move', `${item.item_no} → ${unitPath(input.storage_id)} (via Claude)`);
+        logActivity('move', `Claude moved ${item.item_no} to ${unitPath(input.storage_id)}`);
         return { ok: true, location: unitPath(input.storage_id) };
       }
       const s = suggestLocation(item, { excludeItemId: item.id });
       if (!s.unit) return { error: s.reason };
       applyPlacement(item.id, s);
-      logActivity('move', `${item.item_no} → ${s.path} (via Claude)`);
+      logActivity('move', `Claude moved ${item.item_no} to ${s.path}`);
       return { ok: true, location: s.path, reason: s.reason };
     }
     case 'lookup_value':

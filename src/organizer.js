@@ -9,7 +9,7 @@ import { colorFamily, broadGroup, sizeClass, inferCategory } from './catalog.js'
 export const STRATEGIES = {
   category: {
     label: 'By part category',
-    description: 'One drawer per kind of part (Plates, Tiles, Slopes, Technic pins…). Colors mixed. The classic BrickLink-seller layout.',
+    description: 'One drawer per kind of part (plates, tiles, slopes, Technic pins). Colors mixed. The classic BrickLink-seller layout.',
     key: (i) => i.category || inferCategory(i.name),
   },
   color: {
@@ -19,22 +19,22 @@ export const STRATEGIES = {
   },
   category_color: {
     label: 'Category, then color',
-    description: 'Most precise: each drawer holds one category in one color (Plates · Red). Needs lots of small drawers.',
-    key: (i) => `${i.category || inferCategory(i.name)} · ${i.color_name || 'Any color'}`,
+    description: 'Most precise: each drawer holds one category in one color (red plates). Needs lots of small drawers.',
+    key: (i) => `${i.color_name || 'Mixed color'} ${(i.category || inferCategory(i.name)).toLowerCase()}`,
   },
   color_family: {
     label: 'Rainbow (color families)',
-    description: 'Groups similar colors together (Blues, Reds & Pinks, Grays, Transparent…). Fewer, bigger bins.',
+    description: 'Groups similar colors together (blues, reds and pinks, grays, transparent). Fewer, bigger bins.',
     key: (i) => colorFamily(i.color_name),
   },
   part: {
     label: 'By exact part',
     description: 'Each part number gets its own compartment, all colors together. Easiest lookup for "where is my 3023?".',
-    key: (i) => `${i.item_no}${i.name ? ' — ' + i.name : ''}`,
+    key: (i) => `${i.item_no}${i.name ? ' ' + i.name : ''}`,
   },
   bulk: {
     label: 'Bulk sort (beginner)',
-    description: 'About ten broad groups (Bricks, Plates, Tiles, Slopes & Wedges, Technic, Minifigs…). Fastest first pass on a big pile.',
+    description: 'About ten broad groups (bricks, plates, tiles, slopes, Technic, minifig parts). Fastest first pass on a big pile.',
     key: (i) => broadGroup(i.category || inferCategory(i.name)),
   },
   size: {
@@ -45,11 +45,11 @@ export const STRATEGIES = {
   set: {
     label: 'Keep sets together',
     description: 'Parts stay with the set they came from (one bag/box per set). Loose parts fall back to category.',
-    key: (i) => (i.from_set ? `Set ${i.from_set}` : `Loose · ${i.category || inferCategory(i.name)}`),
+    key: (i) => (i.from_set ? `Set ${i.from_set}` : `Loose ${(i.category || inferCategory(i.name)).toLowerCase()}`),
   },
   theme: {
     label: 'By theme',
-    description: 'Sets and minifigs grouped by theme (Star Wars, City, Technic…). Loose parts by category.',
+    description: 'Sets and minifigs grouped by theme (Star Wars, City, Technic). Loose parts by category.',
     key: (i) => i.theme || (i.kind === 'part' ? (i.category || inferCategory(i.name)) : 'Other themes'),
   },
 };
@@ -62,7 +62,8 @@ export function activeStrategy() {
 export function slotKey(item, strategy = activeStrategy()) {
   // Sets and minifigs are never mixed into part drawers; key them by theme unless a set/theme strategy is used.
   if (item.kind !== 'part' && !['set', 'theme'].includes(strategy)) {
-    return `${item.kind === 'set' ? 'Sets' : item.kind === 'minifig' ? 'Minifigs' : 'Other'} · ${item.theme || 'Any theme'}`;
+    const what = item.kind === 'set' ? 'sets' : item.kind === 'minifig' ? 'minifigs' : 'other items';
+    return item.theme ? `${item.theme} ${what}` : what[0].toUpperCase() + what.slice(1);
   }
   return STRATEGIES[strategy].key(item);
 }
@@ -146,7 +147,7 @@ export function suggestLocation(item, { strategy = activeStrategy(), excludeItem
   // 1. Damaged items go to the quarantine bin if the user wants that.
   if (item.damaged && getSetting('route_damaged', true)) {
     const bin = units.find((u) => u.is_damaged_bin && hasRoom(u, qty, excludeItemId));
-    if (bin) return out(bin, 'damaged', 'Damaged items are routed to your damaged/repair bin so they don\'t get mixed into builds.');
+    if (bin) return out(bin, 'damaged', 'Damaged pieces go to your repair bin so they stay out of builds.');
   }
 
   // 2. Same part + color already stored somewhere: keep the lot together.
@@ -158,7 +159,7 @@ export function suggestLocation(item, { strategy = activeStrategy(), excludeItem
     if (twin) {
       const unit = units.find((u) => u.id === twin.storage_id);
       if (unit && hasRoom(unit, qty, excludeItemId)) {
-        return out(unit, 'merge', 'You already have this exact piece here — keeping the lot together.');
+        return out(unit, 'merge', 'You already keep this piece in this color here.');
       }
     }
   }
@@ -169,11 +170,11 @@ export function suggestLocation(item, { strategy = activeStrategy(), excludeItem
     .map((u) => ({ u, score: ruleMatches(u.rule, item, key) }))
     .filter((x) => x.score > 0 && hasRoom(x.u, qty, excludeItemId))
     .sort((a, b) => b.score - a.score);
-  if (ruled.length) return out(ruled[0].u, 'rule', `Matches the rule you pinned on this ${ruled[0].u.type}.`);
+  if (ruled.length) return out(ruled[0].u, 'rule', `It matches the rule you pinned to this ${ruled[0].u.type}.`);
 
   // 4. A unit already claimed for this slot key with room left.
   const claimed = units.find((u) => !u.is_damaged_bin && u.slot_key === key && u.slot_strategy === strategy && hasRoom(u, qty, excludeItemId));
-  if (claimed) return out(claimed, 'claimed', `This ${claimed.type} holds "${key}".`);
+  if (claimed) return out(claimed, 'claimed', `This ${claimed.type} is labeled ${key}.`);
 
   // 5. Claim the first empty, unassigned unit.
   const full = units.some((u) => u.slot_key === key && u.slot_strategy === strategy);
@@ -181,11 +182,11 @@ export function suggestLocation(item, { strategy = activeStrategy(), excludeItem
     && !(u.slot_key && u.slot_strategy === strategy) && unitLoad(u.id, excludeItemId).lots === 0 && hasRoom(u, qty, excludeItemId));
   if (empty) {
     return out(empty, 'claim_new', full
-      ? `"${key}" is full, so this empty ${empty.type} becomes overflow for it.`
-      : `Nothing holds "${key}" yet — this empty ${empty.type} will be labeled for it.`);
+      ? `Your ${key} ${empty.type} is full, so this empty one takes the overflow.`
+      : `Nothing is labeled ${key} yet, so this empty ${empty.type} gets that label.`);
   }
 
-  return out(null, 'none', `No free storage for "${key}". Add a new drawer/bin in Storage, or loosen a capacity limit.`);
+  return out(null, 'none', `There's no free space for ${key}. Add a drawer or bin in Storage, or raise a drawer's piece limit.`);
 }
 
 // Place an item: store it and claim the unit for the slot key if needed.

@@ -19,7 +19,7 @@ function createWindow() {
     minHeight: 640,
     title: 'BrickVault',
     titleBarStyle: 'hiddenInset',
-    backgroundColor: '#14161c',
+    backgroundColor: '#ffffff',
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   mainWindow.loadURL(backend.url);

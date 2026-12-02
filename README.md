@@ -17,11 +17,11 @@ Everything stays on your Mac. Your API keys are encrypted with the macOS Keychai
 ### Option A: download a built app (no coding)
 
 1. On GitHub, open this repo, click **Actions**, then **Build macOS app**, then **Run workflow**.
-2. When the run finishes (about 5 minutes), download **BrickVault-macOS** from the run page and unzip it.
-3. Open the `.dmg` for your Mac:
-   - `arm64` is for Apple Silicon (M1, M2, M3, M4).
-   - `x64` is for Intel Macs.
-4. Drag **BrickVault** into **Applications**.
+2. When the run finishes (about 10 minutes), download the installer for your Mac from the run page, under **Artifacts**:
+   - **BrickVault-Apple-Silicon** for M1, M2, M3, M4 and later. (Apple menu, About This Mac: the Chip line starts with "Apple".)
+   - **BrickVault-Intel** for Intel Macs.
+3. GitHub wraps it in a zip. Double-click the zip to get `BrickVault-….dmg`, then double-click the `.dmg`.
+4. A window opens: drag the **BrickVault** icon onto the **Applications** folder next to it. Then eject the installer (the eject button next to "Install BrickVault" in Finder's sidebar).
 5. The app isn't signed with a paid Apple Developer ID, so the first time you open it, **right-click the app, choose Open, then click Open**.
    - If macOS says the app "is damaged", run this once in Terminal, then open the app again:
      ```

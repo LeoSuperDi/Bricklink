@@ -58,13 +58,6 @@
             "arm64",
             "x64"
           ]
-        },
-        {
-          "target": "zip",
-          "arch": [
-            "arm64",
-            "x64"
-          ]
         }
       ],
       "identity": "-",
@@ -74,7 +67,27 @@
       }
     },
     "dmg": {
-      "title": "BrickVault"
+      "title": "Install BrickVault",
+      "artifactName": "BrickVault-${version}-${arch}.${ext}",
+      "background": "build/background.png",
+      "iconSize": 112,
+      "window": {
+        "width": 660,
+        "height": 360
+      },
+      "contents": [
+        {
+          "x": 170,
+          "y": 199,
+          "type": "file"
+        },
+        {
+          "x": 490,
+          "y": 199,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
     }
   }
 }

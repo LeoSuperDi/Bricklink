@@ -170,6 +170,8 @@ export function minifigPartType(item) {
     if (/upper body|torso/i.test(cat)) return 'Torsos';
     if (/lower body|legs/i.test(cat)) return 'Legs';
     if (/headwear|headgear|hair/i.test(cat)) return 'Hair and headgear';
+    if (/weapon|tool/i.test(cat)) return 'Weapons and tools';
+    if (/cape|armor|neckwear|hipwear/i.test(cat)) return 'Capes, armor and backpacks';
   }
   if (/headlight|head ?lamp/i.test(name)) return null;
   for (const [re, t] of FIG_BY_WORD) {

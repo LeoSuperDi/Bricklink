@@ -54,7 +54,7 @@ export function stickerList({ scope = 'all', numbering = 'name' } = {}) {
       code = root.id === u.id ? `${rootIndex.get(root.id)}` : `${rootIndex.get(root.id)}-${String(n).padStart(2, '0')}`;
     } else code = (/([A-Z]?\d+)$/.exec(u.name) || [])[1] || u.name;
     const label = u.is_damaged_bin ? 'Repair bin' : u.rule && Object.keys(u.rule).length ? ruleText(u.rule) : u.slot_key || '';
-    return { id: u.id, code, name: u.name, label, cabinet: root.id === u.id ? '' : root.name, damaged: !!u.is_damaged_bin, colors: colorsOf(u.id) };
+    return { id: u.id, code, name: u.name, label, cabinet: root.id === u.id ? '' : root.name, damaged: !!u.is_damaged_bin || !!root.is_damaged_bin, colors: colorsOf(u.id) };
   });
 }
 

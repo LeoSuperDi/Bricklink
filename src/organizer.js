@@ -108,6 +108,35 @@ export const STRATEGIES = {
   },
 };
 
+// ---------------------------------------------------------------- mixed bins
+// "Throw it in and sort later": everything goes into a mixed bin, and once one kind of piece
+// piles up there, it gets taken out into its own drawer. New pieces of that kind then go straight there.
+export const MIXED = 'Mixed';
+export const PILE_BY = {
+  category: 'Kind of part (plates, heads, torsos...)',
+  part: 'Exact part number',
+  minifig: 'Minifig part type, other parts by category',
+};
+export function pileSettings() {
+  const by = getSetting('pile_by', 'category');
+  return { by: PILE_BY[by] ? by : 'category', threshold: Math.max(2, Number(getSetting('pile_threshold', 20)) || 20) };
+}
+function pileKey(i) {
+  const { by } = pileSettings();
+  if (by === 'part') return `${i.item_no}${i.name ? ' ' + i.name : ''}`;
+  if (by === 'minifig') return minifigPartType(i) || partCategory(i);
+  return partCategory(i);
+}
+STRATEGIES.pile = {
+  label: 'Mixed bins, sort as they pile up',
+  description: 'Throw everything into a mixed bin. When one kind of piece piles up, BrickVault tells you to take it out into its own drawer, and new ones go straight there.',
+  best_for: 'Growing collections, and anyone who would rather sort a little at a time than all at once.',
+  pros: 'Adding pieces is as fast as it gets. Drawers only get used for things you have plenty of, so none sit half empty.',
+  cons: 'Rare pieces stay in the mixed bin, so finding one of those means digging.',
+  storage: 'One or two big mixed bins, plus empty drawers to take groups out into.',
+  key: (i) => pileKey(i),
+};
+
 export function activeStrategy() {
   const s = getSetting('org_strategy', 'category');
   return STRATEGIES[s] ? s : 'category';
@@ -180,13 +209,21 @@ export function unitPath(unitId) {
 }
 
 // Leaf units are where items actually live (a cabinet holds drawers; items go in drawers).
+// A unit marked as the damaged area can be a single repair bin or a whole cabinet; everything inside a damaged
+// cabinet is part of the damaged area too. Leaves get `is_damaged_bin` set if they are anywhere in it, and
+// `damaged_cabinet` if the area is a cabinet whose drawers are sorted like any other.
 function leafUnits() {
+  const byId = unitMap();
   return db.all(`SELECT * FROM storage_units u
     WHERE NOT EXISTS (SELECT 1 FROM storage_units c WHERE c.parent_id = u.id)
     ORDER BY COALESCE((SELECT p.sort_order FROM storage_units p WHERE p.id = u.parent_id), u.sort_order),
-      COALESCE(u.parent_id, u.id), u.sort_order, u.id`).map(hydrate);
+      COALESCE(u.parent_id, u.id), u.sort_order, u.id`).map(hydrate).map((u) => {
+    const area = ancestors(u, byId).find((a) => a.is_damaged_bin);
+    return area ? { ...u, is_damaged_bin: true, damaged_cabinet: area.id } : u;
+  });
 }
 const unitMap = () => new Map(db.all('SELECT * FROM storage_units').map(hydrate).map((u) => [u.id, u]));
+export function damagedAreaExists() { return !!db.get('SELECT 1 FROM storage_units WHERE is_damaged_bin = 1'); }
 const hasRule = (u) => !!(u.rule && Object.keys(u.rule).some((k) => u.rule[k] !== '' && u.rule[k] != null));
 
 function ancestors(u, byId) {
@@ -229,41 +266,46 @@ const tiers = (units) => [...new Set(units.map((u) => u._zone))].map((z) => unit
 
 /**
  * Work out where an item should go.
- * @returns {{unit, path, key, reason, action: 'existing'|'merge'|'rule'|'claimed'|'claim_new'|'damaged'|'none', alternatives}}
+ * @returns {{unit, path, key, reason, action: 'existing'|'merge'|'rule'|'claimed'|'claim_new'|'mixed'|'damaged'|'none', alternatives}}
  */
 export function suggestLocation(item, { strategy = activeStrategy(), excludeItemId = null } = {}) {
   const qty = Number(item.qty) || 1;
-  const units = placementUnits(item, strategy);
-  const out = (unit, action, reason) => ({
-    unit, path: unit ? unitPath(unit.id) : null, key: unit ? unit._key : slotKey(item, strategy), action, reason,
-    strategy: unit ? unit._strategy : strategy,
+  const all = placementUnits(item, strategy);
+  // Damaged pieces only ever go to the damaged area, and nothing else goes there.
+  const toDamaged = !!item.damaged && getSetting('route_damaged', true);
+  const units = all.filter((u) => !!u.is_damaged_bin === toDamaged);
+  const lead = toDamaged ? 'Damaged pieces have their own area. ' : '';
+  const out = (unit, action, reason, key) => ({
+    unit, path: unit ? unitPath(unit.id) : null, key: key || (unit ? unit._key : slotKey(item, strategy)), action, reason: reason && lead + reason,
+    strategy: unit ? unit._strategy : strategy, damaged_area: toDamaged,
     alternatives: units.filter((u) => u.id !== unit?.id && (u.slot_key === u._key || ruleMatches(u.rule, item, u._key)))
       .slice(0, 4).map((u) => ({ id: u.id, name: u.name, path: unitPath(u.id) })),
   });
 
-  // 1. Damaged items go to the quarantine bin if the user wants that.
-  if (item.damaged && getSetting('route_damaged', true)) {
-    const bin = units.find((u) => u.is_damaged_bin && hasRoom(u, qty, excludeItemId));
-    if (bin) return out(bin, 'damaged', 'Damaged pieces go to your repair bin so they stay out of builds.');
+  if (toDamaged) {
+    if (!units.length) {
+      return { ...out(null, 'none', ''), reason: "Damaged pieces are kept apart from the rest, and you don't have a damaged area yet. In Storage, add a repair bin or mark a cabinet as the damaged area." };
+    }
+    // A single repair bin (not a cabinet of drawers): everything damaged goes in it.
+    const bin = units.find((u) => !u.damaged_cabinet && hasRoom(u, qty, excludeItemId));
+    if (bin && !units.some((u) => u.damaged_cabinet)) return { ...out(bin, 'damaged', 'They stay out of builds until you fix or replace them.'), key: null };
   }
 
-  // 2. Same part + color already stored somewhere: keep the lot together.
-  if (!item.damaged) {
-    const twin = db.get(`SELECT i.storage_id FROM items i JOIN storage_units u ON u.id = i.storage_id
-      WHERE i.kind = ? AND lower(i.item_no) = lower(?) AND COALESCE(i.color_id, -1) = COALESCE(?, -1)
-        AND i.damaged = 0 AND u.is_damaged_bin = 0 AND i.id IS NOT ? LIMIT 1`,
-    item.kind, item.item_no, item.color_id ?? null, excludeItemId);
-    if (twin) {
-      const unit = units.find((u) => u.id === twin.storage_id);
-      if (unit && hasRoom(unit, qty, excludeItemId)) {
-        return out(unit, 'merge', 'You already keep this piece in this color here.');
-      }
+  // 2. Same part + color already stored in this area: keep the lot together.
+  const twins = db.all(`SELECT DISTINCT i.storage_id FROM items i
+    WHERE i.kind = ? AND lower(i.item_no) = lower(?) AND COALESCE(i.color_id, -1) = COALESCE(?, -1)
+      AND i.damaged = ? AND i.storage_id IS NOT NULL AND i.id IS NOT ?`,
+  item.kind, item.item_no, item.color_id ?? null, item.damaged ? 1 : 0, excludeItemId);
+  for (const t of twins) {
+    const unit = units.find((u) => u.id === t.storage_id);
+    if (unit && hasRoom(unit, qty, excludeItemId)) {
+      if (unit._strategy === 'pile' && unit.slot_key === MIXED && unit.slot_strategy === 'pile') return out(unit, 'mixed', pileReason(item, unit, qty, excludeItemId), MIXED);
+      return out(unit, 'merge', 'You already keep this piece in this color here.');
     }
   }
 
   // 3. Pinned rules on drawers (most specific rule wins).
   const ruled = units
-    .filter((u) => !u.is_damaged_bin)
     .map((u) => ({ u, score: ruleMatches(u.rule, item, u._key) + u._zone }))
     .filter((x) => ruleMatches(x.u.rule, item, x.u._key) > 0 && hasRoom(x.u, qty, excludeItemId))
     .sort((a, b) => b.score - a.score);
@@ -271,22 +313,106 @@ export function suggestLocation(item, { strategy = activeStrategy(), excludeItem
 
   // 4 and 5, cabinet by cabinet (most specific first): a drawer already labeled for it, else an empty one.
   const byId = unitMap();
-  for (const tier of tiers(units.filter((u) => !u.is_damaged_bin))) {
+  for (const tier of tiers(units)) {
     const claimed = tier.find((u) => u.slot_key === u._key && u.slot_strategy === u._strategy && hasRoom(u, qty, excludeItemId));
-    if (claimed) return out(claimed, 'claimed', `This ${claimed.type} is labeled ${claimed._key}.`);
+    if (claimed) {
+      return out(claimed, 'claimed', claimed._strategy === 'pile'
+        ? `You took ${claimed._key} out of the mixed bin into this ${claimed.type}, so new ones go straight here.`
+        : `This ${claimed.type} is labeled ${claimed._key}.`);
+    }
+    // Mixed-bin style: into the mixed bin unless this kind already has its own drawer.
+    const mixed = tier.find((u) => u._strategy === 'pile' && u.slot_key === MIXED && u.slot_strategy === 'pile' && hasRoom(u, qty, excludeItemId));
+    if (mixed) return out(mixed, 'mixed', pileReason(item, mixed, qty, excludeItemId), MIXED);
     const full = tier.some((u) => u.slot_key === u._key && u.slot_strategy === u._strategy);
     const empty = tier.find((u) => !hasRule(u) && !(u.slot_key && u.slot_strategy === u._strategy)
       && unitLoad(u.id, excludeItemId).lots === 0 && hasRoom(u, qty, excludeItemId));
     if (empty) {
+      if (empty._strategy === 'pile') {
+        const anyMixed = tier.some((u) => u._strategy === 'pile' && u.slot_key === MIXED && u.slot_strategy === 'pile');
+        return out(empty, 'claim_new', anyMixed
+          ? `Your mixed bin is full, so this empty ${empty.type} becomes another mixed bin.`
+          : `This empty ${empty.type} becomes your mixed bin. Throw everything in; BrickVault tells you when something has piled up enough to get its own drawer.`, MIXED);
+      }
       const zone = empty._zone > 0 ? ancestors(empty, byId).find(hasRule) : null;
-      const lead = zone ? `${zone.name} is where these go, and nothing there` : 'Nothing';
+      const where = zone ? `${zone.name} is where these go, and nothing there` : toDamaged ? 'Nothing in the damaged area' : 'Nothing';
       return out(empty, 'claim_new', full
         ? `Your ${empty._key} ${empty.type} is full, so this empty one takes the overflow.`
-        : `${lead} is labeled ${empty._key} yet, so this empty ${empty.type} gets that label.`);
+        : `${where} is labeled ${empty._key} yet, so this empty ${empty.type} gets that label.`);
     }
   }
 
+  if (toDamaged) return { ...out(null, 'none', ''), reason: 'Your damaged area is full. Add another repair bin, give it more drawers, or raise its piece limit.' };
   return out(null, 'none', `There's no free space for ${slotKey(item, strategy)}. Add a drawer or bin in Storage, or raise a drawer's piece limit.`);
+}
+
+// How many of this kind are in a mixed bin (after adding qty), and whether it's time to take them out.
+function pileCount(unitId, key, excludeItemId) {
+  return db.all('SELECT * FROM items WHERE storage_id = ? AND id IS NOT ?', unitId, excludeItemId ?? null).map(hydrate)
+    .filter((i) => slotKey(i, 'pile') === key).reduce((a, i) => a + (i.qty || 1), 0);
+}
+function pileReason(item, unit, qty, excludeItemId) {
+  const key = slotKey(item, 'pile');
+  const { threshold } = pileSettings();
+  const n = pileCount(unit.id, key, excludeItemId) + qty;
+  if (n >= threshold) return `That makes ${n} ${key} in the mixed bin, enough to give them their own drawer. See "Ready to take out" on the Storage page.`;
+  return `Into the mixed bin with everything else. ${key} get their own drawer once you have ${threshold} (${n} so far).`;
+}
+
+/**
+ * What's piling up in the mixed bins: each kind of piece with its count, and which ones are ready
+ * to be taken out into their own drawer (with the drawer to use).
+ */
+export function pileReport() {
+  const { threshold, by } = pileSettings();
+  const leaves = leafUnits();
+  const byId = unitMap();
+  const bins = leaves.filter((u) => u.slot_key === MIXED && u.slot_strategy === 'pile');
+  const rootOf = (u) => (ancestors(u, byId).at(-1) || u).id;
+  const used = new Set();
+  const out = bins.map((b) => {
+    const groups = new Map();
+    for (const i of db.all('SELECT * FROM items WHERE storage_id = ?', b.id).map(hydrate)) {
+      const k = slotKey(i, 'pile');
+      const g = groups.get(k) || { key: k, pcs: 0, lots: 0 };
+      g.pcs += i.qty || 1; g.lots += 1; groups.set(k, g);
+    }
+    const list = [...groups.values()].sort((a, c) => c.pcs - a.pcs).map((g) => {
+      const ready = g.pcs >= threshold;
+      let to = null;
+      if (ready) {
+        // A drawer already labeled for it, else an empty one: same cabinet first, then any mixed-bin cabinet.
+        const cands = leaves.filter((u) => u.id !== b.id && !used.has(u.id) && !hasRule(u) && !!u.is_damaged_bin === !!b.is_damaged_bin)
+          .map((u) => ({ ...u, _strategy: unitStrategy(u, byId) }));
+        to = cands.find((u) => u.slot_key === g.key && u.slot_strategy === 'pile')
+          || cands.find((u) => rootOf(u) === rootOf(b) && !u.slot_key && unitLoad(u.id).lots === 0)
+          || cands.find((u) => u._strategy === 'pile' && !u.slot_key && unitLoad(u.id).lots === 0) || null;
+        if (to) used.add(to.id);
+      }
+      return { ...g, ready, to: to ? { id: to.id, path: unitPath(to.id), name: to.name } : null };
+    });
+    return { unit_id: b.id, path: unitPath(b.id), name: b.name, damaged: !!b.is_damaged_bin, pcs: list.reduce((a, g) => a + g.pcs, 0), capacity: b.capacity || 0, groups: list };
+  });
+  return { threshold, by, by_label: PILE_BY[by], bins: out, ready: out.flatMap((b) => b.groups.filter((g) => g.ready).map((g) => ({ ...g, from: { id: b.unit_id, path: b.path } }))) };
+}
+
+/** Take one kind of piece out of a mixed bin into its own drawer. */
+export function takeOut(fromId, key, toId = null) {
+  const rep = pileReport();
+  const bin = rep.bins.find((b) => b.unit_id === Number(fromId));
+  if (!bin) throw Object.assign(new Error('That is not a mixed bin.'), { status: 400 });
+  const g = bin.groups.find((x) => x.key === key);
+  if (!g) throw Object.assign(new Error(`There are no ${key} in ${bin.path}.`), { status: 400 });
+  const to = toId ? { id: Number(toId) } : g.to || (() => {
+    const leaves = leafUnits().filter((u) => u.id !== bin.unit_id && !hasRule(u) && !u.slot_key && !!u.is_damaged_bin === bin.damaged && unitLoad(u.id).lots === 0);
+    return leaves[0] || null;
+  })();
+  if (!to) throw Object.assign(new Error(`There's no empty drawer to take the ${key} out into. Add a drawer in Storage.`), { status: 400 });
+  const items = db.all('SELECT * FROM items WHERE storage_id = ?', bin.unit_id).map(hydrate).filter((i) => slotKey(i, 'pile') === key);
+  db.transaction(() => {
+    db.run("UPDATE storage_units SET slot_key = ?, slot_strategy = 'pile' WHERE id = ?", key, to.id);
+    for (const i of items) db.run("UPDATE items SET storage_id = ?, updated_at = datetime('now') WHERE id = ?", to.id, i.id);
+  });
+  return { key, moved: items.reduce((a, i) => a + (i.qty || 1), 0), lots: items.length, from: bin.path, to: unitPath(to.id), to_id: to.id };
 }
 
 // Place an item: store it and claim the unit for the slot key if needed.
@@ -306,14 +432,27 @@ export function planReorganize(strategy) {
   const items = db.all('SELECT * FROM items ORDER BY kind, category, color_name, item_no').map(hydrate);
   const leaves = leafUnits();
   const byId = unitMap();
+  const routeDamaged = getSetting('route_damaged', true);
+  const inArea = (item) => !!item.damaged && routeDamaged;
+  // Mixed-bin style: kinds with enough pieces (or a drawer already) get their own drawer, the rest go to the mixed bin.
+  const { threshold } = pileSettings();
+  const pileTotals = new Map();
+  for (const i of items) if (i.kind === 'part' || i.kind === 'other') { const k = `${inArea(i)}|${slotKey(i, 'pile')}`; pileTotals.set(k, (pileTotals.get(k) || 0) + (i.qty || 1)); }
+  const takenOut = new Set(leaves.filter((u) => u.slot_strategy === 'pile' && u.slot_key && u.slot_key !== MIXED).map((u) => `${!!u.is_damaged_bin}|${u.slot_key}`));
+  const planKey = (item, u, key) => {
+    if (u._strategy !== 'pile' || (item.kind !== 'part' && item.kind !== 'other')) return key;
+    const k = `${inArea(item)}|${key}`;
+    return (pileTotals.get(k) || 0) >= threshold || takenOut.has(k) ? key : MIXED;
+  };
   const claims = new Map(); // unitId -> key
   const load = new Map(); // unitId -> pcs
   const leafById = new Map(leaves.map((u) => [u.id, u]));
   const holding = new Map(); // `${unitId}|${key}` -> pcs
   for (const item of items) {
     const u = leafById.get(item.storage_id);
-    if (!u || item.damaged || u.is_damaged_bin || hasRule(u) || !kindFits(u, item) || zoneScore(u, byId, item) < 0) continue;
-    const k = `${u.id}|${slotKey(item, unitStrategy(u, byId, strategy))}`;
+    if (!u || inArea(item) !== !!u.is_damaged_bin || (u.is_damaged_bin && !u.damaged_cabinet) || hasRule(u) || !kindFits(u, item) || zoneScore(u, byId, item) < 0) continue;
+    const st = unitStrategy(u, byId, strategy);
+    const k = `${u.id}|${planKey(item, { _strategy: st }, slotKey(item, st))}`;
     holding.set(k, (holding.get(k) || 0) + (item.qty || 1));
   }
   const claimedKeys = new Set(); // `${zoneRootId}|${key}`: one first-choice drawer per key per cabinet
@@ -330,19 +469,21 @@ export function planReorganize(strategy) {
   const unplaced = [];
   for (const item of items) {
     const qty = item.qty || 1;
-    const fits = placementUnits(item, strategy, leaves, byId);
+    const fits = placementUnits(item, strategy, leaves, byId)
+      .filter((u) => !!u.is_damaged_bin === inArea(item))
+      .map((u) => ({ ...u, _key: planKey(item, u, u._key) }));
     const room = (u) => !u.capacity || (load.get(u.id) || 0) + qty <= u.capacity;
     let target = null; let why = '';
-    if (item.damaged && getSetting('route_damaged', true)) {
-      target = fits.find((u) => u.is_damaged_bin && room(u)); why = 'Damaged';
+    if (inArea(item) && !fits.some((u) => u.damaged_cabinet)) {
+      target = fits.find((u) => room(u)); why = 'Damaged';
     }
     if (!target) {
-      const ruled = fits.filter((u) => !u.is_damaged_bin && ruleMatches(u.rule, item, u._key) > 0 && room(u))
+      const ruled = fits.filter((u) => ruleMatches(u.rule, item, u._key) > 0 && room(u))
         .sort((a, b) => ruleMatches(b.rule, item, b._key) - ruleMatches(a.rule, item, a._key));
       if (ruled.length) { target = ruled[0]; why = 'Pinned'; }
     }
-    if (!target) {
-      for (const tier of tiers(fits.filter((u) => !u.is_damaged_bin && !hasRule(u)))) {
+    if (!target && !(inArea(item) && !fits.some((u) => u.damaged_cabinet))) {
+      for (const tier of tiers(fits.filter((u) => !hasRule(u)))) {
         target = tier.find((u) => claims.get(u.id) === u._key && room(u))
           || tier.find((u) => !claims.has(u.id) && room(u));
         if (target) { claims.set(target.id, target._key); why = target._key; break; }
@@ -381,7 +522,7 @@ export function applyReorganize(plan) {
 
 // ---------------------------------------------------------------- advice
 // How specific each style's drawers are (1 = a big mixed tub, 5 = one exact thing per drawer).
-const PRECISION = { minifig_parts: 4, figures: 5, bulk: 1, size: 1, color_family: 2, theme: 2, color: 3, set: 3, category: 4, category_color: 5, part: 5 };
+const PRECISION = { pile: 3, minifig_parts: 4, figures: 5, bulk: 1, size: 1, color_family: 2, theme: 2, color: 3, set: 3, category: 4, category_color: 5, part: 5 };
 
 /** Score every style against the actual collection and storage, with reasons in plain sentences. */
 export function adviseStrategies() {
@@ -410,7 +551,13 @@ export function adviseStrategies() {
   // The more pieces you own, the more a specific style pays off.
   const target = pieces === 0 ? (drawers < 12 ? 2 : drawers < 40 ? 4 : 5) : pieces < 300 ? 2 : pieces < 1500 ? 3 : pieces < 6000 ? 4 : 5;
   const ranked = Object.entries(STRATEGIES).map(([id, st]) => {
-    const groups = new Set(parts.map((i) => st.key(i))).size;
+    let groups = new Set(parts.map((i) => st.key(i))).size;
+    if (id === 'pile') {
+      const totals = new Map();
+      for (const i of parts) totals.set(st.key(i), (totals.get(st.key(i)) || 0) + (i.qty || 1));
+      const big = [...totals.values()].filter((n) => n >= pileSettings().threshold).length;
+      groups = big + (big < totals.size ? 1 : 0);
+    }
     const reasons = [];
     let score = 45 - 11 * Math.abs(PRECISION[id] - target);
     if (pieces && drawers) {
@@ -444,6 +591,11 @@ export function adviseStrategies() {
         else reasons.push(`Your ${plural(figSlots, 'minifig slot')} hold them all.`);
       } else score -= 20;
     }
+    if (id === 'pile' && pieces) {
+      const full = new Set(parts.map((i) => partCategory(i))).size;
+      if (drawers && full > drawers) { score += 14; reasons.push(`Sorting every kind into its own drawer would take ${full} drawers. This only uses drawers for kinds you have ${pileSettings().threshold} or more of, and the rest share a mixed bin.`); }
+      else reasons.push(`Only kinds you have ${pileSettings().threshold} or more of get their own drawer; the rest share a mixed bin until they pile up.`);
+    }
     if (figHeavy && ['color', 'color_family', 'size', 'bulk'].includes(id)) { score -= 12; reasons.push('Minifig parts get mixed together here, so finding a particular head or torso takes digging.'); }
     if (id === 'part' && stats.part_numbers && stats.lots / stats.part_numbers > 2.5) { score += 8; reasons.push('You own many colors of the same parts, which this style keeps together.'); }
     if (id === 'color' && stats.colors && stats.colors <= 12 && pieces > 0) { score += 6; reasons.push(`You only have ${stats.colors} colors, so color bins stay few.`); }
@@ -454,7 +606,7 @@ export function adviseStrategies() {
   if (figHeavy) tips.push('Most of your collection is minifigs. A good setup: complete figures in a display frame or case sorted as complete minifigs, one slot each, and loose parts in a drawer cabinet sorted by minifig part type. Set this up below under Different styles for different cabinets. If you haven\'t added storage yet, the Storage page has a sample setup for minifigs.');
   if (tinyShare > 0.3 && drawers) tips.push(`${Math.round(tinyShare * 100)}% of your pieces are tiny (1 or 2 studs). Give them their own small-parts case: in Sorting style, set that case to take Size: Tiny and sort it by exact part.`);
   if (technicShare > 0.15) tips.push(`${Math.round(technicShare * 100)}% of your pieces are Technic. A separate cabinet for Technic, sorted by exact part, keeps pins and axles easy to find.`);
-  if (items.some((i) => i.damaged) && !db.get('SELECT 1 FROM storage_units WHERE is_damaged_bin = 1')) tips.push('You have damaged pieces but no repair bin. Add a bin and mark it as the repair bin so damaged pieces stay out of builds.');
+  if (items.some((i) => i.damaged) && !damagedAreaExists()) tips.push('You have damaged pieces but no damaged area. In Storage, add a repair bin, or mark a whole cabinet as the damaged area, so damaged pieces stay out of builds.');
   if (displayItems && !db.get("SELECT 1 FROM storage_units WHERE accepts IN ('sets','minifigs','any')")) tips.push('Add a shelf for sets or a case for minifigs, so they are not filed with loose parts.');
 
   const best = ranked[0];

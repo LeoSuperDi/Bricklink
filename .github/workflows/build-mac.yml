@@ -17,6 +17,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # Refresh the built-in parts catalog (keeps the one in the repo if the download fails).
+      - run: npm run catalog
       - run: npm test
       - run: npm run dist:mac
         env:

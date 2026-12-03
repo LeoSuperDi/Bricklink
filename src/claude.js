@@ -3,7 +3,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 import crypto from 'node:crypto';
 import { db, hydrate, getSetting, logActivity } from './db.js';
-import { suggestLocation, applyPlacement, unitPath, STRATEGIES, activeStrategy, adviseStrategies } from './organizer.js';
+import { suggestLocation, applyPlacement, unitPath, STRATEGIES, activeStrategy, adviseStrategies, pileReport } from './organizer.js';
+import { catalogSearch, catalogResolve } from './partsdb.js';
 import { lookupValue } from './integrations.js';
 
 const DEFAULT_MODEL = 'claude-opus-5-5';
@@ -71,6 +72,16 @@ const TOOLS = [
       },
       required: ['kind', 'item_no'],
     },
+  },
+  {
+    name: 'search_catalog',
+    description: 'Search the built-in LEGO catalog (every part, minifig and set, plus LEGO element ids) by number or by words in the name. Works offline. Use it to identify what a number is or to find the number for something described in words.',
+    input_schema: { type: 'object', properties: { query: { type: 'string', description: 'A part/set/minifig number, a LEGO element id, or words like "plate 1x2" or "minifig head smile".' }, kind: { type: 'string', enum: ['any', 'part', 'minifig', 'set'] } }, required: ['query'] },
+  },
+  {
+    name: 'mixed_bin_status',
+    description: 'For the "mixed bins, sort as they pile up" style: what is in each mixed bin, how many of each kind, the count at which a kind gets its own drawer, and which kinds are ready to be taken out (and into which drawer).',
+    input_schema: { type: 'object', properties: {} },
   },
   {
     name: 'sorting_advice',
@@ -155,6 +166,12 @@ async function runTool(name, input) {
     }
     case 'collection_summary':
       return collectionSummary();
+    case 'search_catalog': {
+      const exact = catalogResolve(input.query, input.kind || 'any');
+      return { exact, matches: catalogSearch(input.query, { kind: input.kind || 'any', limit: 15 }) };
+    }
+    case 'mixed_bin_status':
+      return pileReport();
     case 'sorting_advice':
       return { ...adviseStrategies(), active_style: activeStrategy(), styles: Object.fromEntries(Object.entries(STRATEGIES).map(([id, st]) => [id, { label: st.label, best_for: st.best_for, pros: st.pros, cons: st.cons, storage: st.storage }])) };
     case 'tag_damage': {
@@ -167,7 +184,7 @@ async function runTool(name, input) {
       let movedTo = null;
       if (input.move_to_damaged_bin && input.damaged) {
         const s = suggestLocation({ ...item, damaged: true }, { excludeItemId: item.id });
-        if (s.action === 'damaged') { applyPlacement(item.id, s); movedTo = s.path; }
+        if (s.damaged_area && s.unit) { applyPlacement(item.id, s); movedTo = s.path; }
       }
       return { ok: true, item_id: item.id, damaged: input.damaged, moved_to: movedTo };
     }

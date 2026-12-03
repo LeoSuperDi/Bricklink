@@ -149,14 +149,14 @@ function cabinetDiagram(targetId) {
 function putawayBox(s, { done = false } = {}) {
   if (!s) return h('div', { class: 'putaway empty' }, h('div', { class: 'where' }, 'Scan or enter a piece to see where it goes.'));
   if (!s.unit) {
-    return h('div', { class: 'putaway empty' }, h('div', { class: 'where' }, 'No room for it yet'), h('div', { class: 'why' }, s.reason),
+    return h('div', { class: 'putaway empty' }, h('div', { class: 'where' }, s.damaged_area ? 'No damaged area yet' : 'No room for it yet'), h('div', { class: 'why' }, s.reason),
       h('div', {}, h('a', { class: 'btn', href: '#/storage' }, 'Add storage')));
   }
-  return h('div', { class: 'putaway' + (s.action === 'damaged' ? ' dmg' : '') },
+  return h('div', { class: 'putaway' + (s.action === 'damaged' || s.damaged_area ? ' dmg' : '') },
     h('div', { class: 'where' }, done ? `Put it in ${s.path}` : s.path),
     cabinetDiagram(s.unit.id),
     h('div', { class: 'why' }, s.reason),
-    s.action === 'claim_new' ? h('div', { class: 'newlabel row' }, `Label this ${s.unit.type}`, tape(s.key)) : null,
+    s.action === 'claim_new' && s.key ? h('div', { class: 'newlabel row' }, `Label this ${s.unit.type}`, tape(s.key)) : null,
     s.alternatives?.length ? h('div', { class: 'small muted' }, `Some are also in ${s.alternatives.map((a) => a.path).join(' and ')}.`) : null);
 }
 
@@ -290,11 +290,11 @@ views.scan = async (root) => {
   const camBox = h('div');
   const camBtn = h('button', { class: 'btn', onclick: () => (cameraStream ? (stopCamera(), renderCam()) : startCam()) }, 'Use the webcam');
   const results = h('div', { class: 'col' });
-  const manualIn = h('input', { type: 'text', id: 'manualNo', placeholder: '3001, 10305, sw0001, or a name', onkeydown: (e) => { if (e.key === 'Enter') manualAdd(); } });
+  const manualIn = h('input', { type: 'text', id: 'manualNo', placeholder: '3001, 75192, an element id, or words like plate 1x2', onkeydown: (e) => { if (e.key === 'Enter') manualAdd(); } });
   const manualOut = h('div');
   const s1 = step('1', 'Show it', h('div', { class: 'col' },
     h('div', { class: 'row', style: { justifyContent: 'space-between' } }, modeSeg, camBtn), camBox, drop, fileIn, results,
-    h('div', { class: 'col', style: { gap: '6px', marginTop: '6px' } }, h('label', { class: 'field', for: 'manualNo' }, 'Or type a number'),
+    h('div', { class: 'col', style: { gap: '6px', marginTop: '6px' } }, h('label', { class: 'field', for: 'manualNo' }, 'Or type a number or a name'),
       h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, manualIn, h('button', { class: 'btn', onclick: manualAdd }, 'Look up')), manualOut)));
 
   // Steps 2 and 3
@@ -326,22 +326,30 @@ views.scan = async (root) => {
   async function manualAdd() {
     const q = manualIn.value.trim();
     if (!q) return;
-    const looksLikeNumber = /^[a-z]{0,4}\d[\w-]*$/i.test(q);
-    if (looksLikeNumber || !meta.keys.rebrickable) {
-      const kind = /^\d{5,6}(-\d+)?$/.test(q) ? 'set' : /^[a-z]{2,4}\d{3,4}/i.test(q) ? 'minifig' : 'part';
-      choose({ kind, item_no: q, name: '' });
-      manualOut.replaceChildren(spinner('Looking it up'));
-      try {
-        const r = await api(`/lookup/${kind}/${encodeURIComponent(q)}`);
-        if (r.name) choose({ kind, item_no: q, name: r.name, image_url: r.image_url, category: r.category, theme: r.theme });
-        manualOut.replaceChildren(h('p', { class: 'small muted', style: { margin: 0 } }, r.name ? `Found ${r.name}.` : `Not found offline, so it’s treated as a ${kind}. Type its name in step 2.`));
-      } catch { manualOut.replaceChildren(h('p', { class: 'small muted', style: { margin: 0 } }, `Treated as a ${kind}. Type its name in step 2.`)); }
-      return;
-    }
-    manualOut.replaceChildren(spinner('Searching Rebrickable'));
+    const kind = { parts: 'part', sets: 'set', minifigs: 'minifig' }[scanState.mode] || 'any';
+    const note = (t) => h('p', { class: 'small muted', style: { margin: 0 } }, t);
+    manualOut.replaceChildren(spinner('Looking it up'));
     try {
-      const found = await api(`/search?q=${encodeURIComponent(q)}&kind=part`);
-      manualOut.replaceChildren(found.length ? h('div', { class: 'candidates' }, found.map((f) => candCard(f))) : h('p', { class: 'muted small' }, 'Nothing matched that name.'));
+      // A number: the built-in catalog says what it is (part, set, minifig or a LEGO element id).
+      const looksLikeNumber = /^[a-z]{0,4}-?\d[\w-]*$/i.test(q);
+      const hit = looksLikeNumber ? await api(`/catalog/resolve?q=${encodeURIComponent(q)}&kind=${kind}`) : null;
+      if (hit) {
+        const item_no = hit.kind === 'part' && !hit.element_id && hit.item_no.toLowerCase() !== q.toLowerCase() && /^\d+$/.test(q) ? q : hit.item_no;
+        choose({ ...hit, item_no });
+        manualOut.replaceChildren(note(hit.element_id
+          ? `Element ${hit.element_id} is ${hit.name}${hit.color_name ? ` in ${hit.color_name}` : ''}.`
+          : `Found ${hit.name}.`),
+        hit.others?.length ? h('div', { class: 'row small', style: { gap: '6px' } }, 'Did you mean the ',
+          hit.others.map((o) => h('button', { class: 'btn ghost sm', onclick: () => { choose(o); manualOut.replaceChildren(note(`Found ${o.name}.`)); } }, `${o.kind} ${o.item_no}`)), '?') : '');
+        return;
+      }
+      const found = await api(`/search?q=${encodeURIComponent(q)}&kind=${kind}`);
+      if (found.length) { manualOut.replaceChildren(h('div', { class: 'candidates' }, found.slice(0, 12).map((f) => candCard(f)))); return; }
+      if (looksLikeNumber) {
+        const k = kind !== 'any' ? kind : /^\d{5,6}(-\d+)?$/.test(q) ? 'set' : /^[a-z]{2,4}\d{3,4}/i.test(q) ? 'minifig' : 'part';
+        choose({ kind: k, item_no: q, name: '' });
+        manualOut.replaceChildren(note(`${q} isn’t in the catalog, so it’s added as a ${k}. Type its name in step 2.`));
+      } else manualOut.replaceChildren(note('Nothing in the catalog matched that. Try fewer words, or a part number.'));
     } catch (e) { manualOut.replaceChildren(h('p', { class: 'small', style: { color: 'var(--red)' } }, e.message)); }
   }
 
@@ -587,7 +595,10 @@ views.storage = async (root, params) => {
     const kids = (id) => units.filter((u) => u.parent_id === id);
     const loose = roots.filter((r) => !kids(r.id).length);
     const containers = roots.filter((r) => kids(r.id).length);
+    const piles = units.some((u) => u.slot_key === 'Mixed' && u.slot_strategy === 'pile') ? await api('/organize/piles') : null;
+    const hasDamagedArea = units.some((u) => u.is_damaged_bin);
     body.replaceChildren(
+      piles?.bins.length ? pilePanel(piles, render) : '',
       ...containers.map((c) => {
         const ks = kids(c.id);
         const pos = ks.map((k) => /([A-Z])(\d+)$/.exec(k.name));
@@ -595,16 +606,52 @@ views.storage = async (root, params) => {
           ? h('button', { type: 'button', class: 'drawer', onclick: () => unitDialog(k, render) }, h('span', { class: 'dn' }, k.name), tape(`${kids(k.id).length} inside`, 'blank'))
           : drawerTile(k, highlight, render))));
         if (pos.every(Boolean)) grid.style.gridTemplateColumns = `repeat(${Math.max(...pos.map((m) => Number(m[2])))}, minmax(112px, 1fr))`;
-        return h('section', { class: 'cabinet' },
-          h('div', { class: 'cabinet-head' }, h('h2', {}, c.name), h('div', { class: 'row' }, h('span', { class: 'small muted' }, plural(ks.length, c.type === 'case' ? 'slot' : 'drawer')), h('button', { class: 'btn sm', onclick: () => unitDialog(c, render) }, 'Edit'))),
+        return h('section', { class: 'cabinet' + (c.is_damaged_bin ? ' damaged' : '') },
+          h('div', { class: 'cabinet-head' }, h('div', { class: 'row' }, h('h2', {}, c.name), c.is_damaged_bin ? tape('Damaged area', 'dmg') : null),
+            h('div', { class: 'row' }, h('span', { class: 'small muted' }, plural(ks.length, c.type === 'case' ? 'slot' : 'drawer')), h('button', { class: 'btn sm', onclick: () => unitDialog(c, render) }, 'Edit'))),
+          c.is_damaged_bin ? h('p', { class: 'small muted', style: { margin: '0 0 10px' } }, 'Only damaged pieces go here, sorted into these drawers the same way as everything else.') : null,
           h('div', { class: 'cabinet-frame', style: { overflowX: 'auto' } }, grid));
       }),
       loose.length ? h('section', { class: 'cabinet loose' }, h('div', { class: 'cabinet-head' }, h('h2', {}, 'Bins, boxes and shelves')),
-        h('div', { class: 'cabinet-frame' }, h('div', { class: 'drawers' }, loose.map((u) => drawerTile(u, highlight, render))))) : '');
+        h('div', { class: 'cabinet-frame' }, h('div', { class: 'drawers' }, loose.map((u) => drawerTile(u, highlight, render))))) : '',
+      hasDamagedArea ? '' : h('div', { class: 'callout col', style: { gap: '10px', marginTop: '8px' } },
+        h('h3', { style: { margin: 0 } }, 'Keep damaged pieces apart'),
+        h('p', { class: 'small', style: { margin: 0 } }, 'Damaged pieces don’t go in your regular drawers. Give them a single repair bin, or a small cabinet where they’re sorted like everything else.'),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn sm', onclick: async () => { await api('/storage', { method: 'POST', body: { name: 'Repair bin', type: 'bin', accepts: 'any', is_damaged_bin: true } }); toast('Repair bin added. Damaged pieces go there now.'); render(); } }, 'Add a repair bin'),
+          h('button', { class: 'btn sm', onclick: async () => { await api('/storage/bulk', { method: 'POST', body: { name: 'Damaged parts', rows: 2, cols: 4, child_label: 'Drawer', accepts: 'any', is_damaged_bin: true } }); toast('Damaged parts cabinet added. Damaged pieces are sorted into its drawers.'); render(); } }, 'Add a damaged-parts cabinet'))));
     if (highlight) setTimeout(() => $('.drawer.hl')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50);
   }
   await render();
 };
+
+// What's piling up in the mixed bins, and which kinds are ready for their own drawer.
+function pilePanel(p, done) {
+  const take = async (bin, g) => {
+    try {
+      const r = await api('/organize/piles/take-out', { method: 'POST', body: { from_id: bin.unit_id, key: g.key, to_id: g.to?.id } });
+      toast(`Took ${plural(r.moved, 'piece')} of ${r.key} out into ${r.to}. New ones go straight there.`);
+      done();
+    } catch (e) { fail(e); }
+  };
+  return h('section', { class: 'piles' },
+    h('div', { class: 'cabinet-head' }, h('h2', {}, p.ready.length ? 'Ready to take out' : 'Mixed bins'),
+      h('a', { class: 'small', href: '#/organize' }, `Own drawer at ${p.threshold} pieces`)),
+    p.ready.length ? h('p', { class: 'small', style: { margin: '0 0 12px' } }, `${p.ready.length === 1 ? 'One kind has' : `${p.ready.length} kinds have`} piled up enough to get a drawer of ${p.ready.length === 1 ? 'its' : 'their'} own. Take them out of the mixed bin, put them in the drawer shown, then press the button.`)
+      : h('p', { class: 'small muted', style: { margin: '0 0 12px' } }, `Nothing has reached ${p.threshold} pieces yet. Keep throwing pieces in; this tells you when something is ready.`),
+    p.bins.map((b) => {
+      const shown = [...b.groups.filter((g) => g.ready), ...b.groups.filter((g) => !g.ready).slice(0, 6)];
+      const rest = b.groups.length - shown.length;
+      return h('div', { class: 'pile' },
+        h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('b', {}, b.path), h('span', { class: 'small muted' }, `${b.pcs}${b.capacity ? ` of ${b.capacity}` : ''} pieces, ${plural(b.groups.length, 'kind')}`)),
+        b.groups.length ? h('table', { class: 'list piles-table' }, h('tbody', {}, shown.map((g) => h('tr', { class: g.ready ? 'ready' : '' },
+          h('td', {}, g.key),
+          h('td', { class: 'meter' }, h('div', { class: 'bar' }, h('i', { style: { width: `${Math.min(100, (g.pcs / p.threshold) * 100)}%` } }))),
+          h('td', { class: 'num' }, g.ready ? `${g.pcs} pcs` : `${g.pcs} of ${p.threshold}`),
+          h('td', { class: 'act' }, g.ready ? (g.to ? h('button', { class: 'btn primary sm', onclick: () => take(b, g) }, `Move to ${g.to.name}`) : h('span', { class: 'small muted' }, 'Add an empty drawer for these')) : null))))) : h('p', { class: 'small muted', style: { margin: '6px 0 0' } }, 'Empty.'),
+        rest > 0 ? h('p', { class: 'small muted', style: { margin: '6px 0 0' } }, `And ${plural(rest, 'more kind')} with just a few pieces.`) : null);
+    }));
+}
 
 async function quickStartMinifigs() {
   await api('/storage/bulk', { method: 'POST', body: { name: 'Minifig display frame', type: 'case', rows: 4, cols: 8, child_type: 'slot', child_label: 'Slot', accepts: 'minifigs', strategy: 'figures' } });
@@ -639,6 +686,7 @@ function cabinetDialog(done) {
     h('div', { class: 'grid3' }, fld('Rows', inp('rows', 'number')), fld('Columns', inp('cols', 'number')), fld('Piece limit per drawer', inp('capacity', 'number'))),
     h('div', { class: 'grid3' }, fld('Call each one a', inp('child_label')), fld('Drawer kind', h('select', { onchange: (e) => { v.child_type = e.target.value; } }, ['drawer', 'bin', 'slot', 'bag', 'box'].map((t) => h('option', {}, t)))),
       fld('Holds', h('select', { onchange: (e) => { v.accepts = e.target.value; } }, [['parts', 'Parts'], ['minifigs', 'Minifigs'], ['sets', 'Sets'], ['any', 'Anything']].map(([a, l]) => h('option', { value: a }, l))))),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', onchange: (e) => { v.is_damaged_bin = e.target.checked; } }), 'This is the damaged area: only damaged pieces go here'),
     h('p', { class: 'small muted', style: { margin: 0 } }, 'Drawers are named by row and column, like Drawer A1. A piece limit of 0 means no limit.')),
   (d) => h('button', { class: 'btn primary', onclick: async () => { try { await api('/storage/bulk', { method: 'POST', body: v }); d.close(); done(); } catch (e) { fail(e); } } }, 'Add cabinet'));
 }
@@ -652,7 +700,8 @@ async function unitDialog(u, done) {
     h('div', { class: 'grid3', style: { gridTemplateColumns: '2fr 1fr' } }, fld('Inside', h('select', { onchange: (e) => { v.parent_id = e.target.value ? Number(e.target.value) : null; } }, h('option', { value: '' }, 'Nothing, it stands on its own'), units.filter((x) => x.id !== u.id).map((x) => h('option', { value: x.id, selected: v.parent_id === x.id }, x.path)))),
       fld('Piece limit', inp('capacity', 'number'))),
     fld('Holds', h('select', { onchange: (e) => { v.accepts = e.target.value; } }, [['parts', 'Parts'], ['minifigs', 'Minifigs'], ['sets', 'Sets'], ['any', 'Anything']].map(([a, l]) => h('option', { value: a, selected: v.accepts === a }, l)))),
-    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: v.is_damaged_bin, onchange: (e) => { v.is_damaged_bin = e.target.checked; } }), 'Use as the repair bin for damaged pieces'),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: v.is_damaged_bin, onchange: (e) => { v.is_damaged_bin = e.target.checked; } }),
+      u.children ? 'Make this the damaged area: only damaged pieces go here, sorted into its drawers' : 'Use as the repair bin: only damaged pieces go here'),
     fld('Notes', h('textarea', { rows: 2, oninput: (e) => { v.notes = e.target.value; } }, v.notes))),
   (d) => [u.id ? h('button', { class: 'btn danger', onclick: async () => { if (!confirm(`Delete ${u.name}${u.children ? ' and everything inside it' : ''}? Pieces stored there become unsorted.`)) return; await api('/storage/' + u.id, { method: 'DELETE' }); d.close(); done(); } }, 'Delete') : null,
     h('button', { class: 'btn primary', onclick: async () => { try { await api('/storage' + (u.id ? '/' + u.id : ''), { method: u.id ? 'PUT' : 'POST', body: v }); d.close(); done(); } catch (e) { fail(e); } } }, u.id ? 'Save changes' : 'Add')]);
@@ -805,7 +854,7 @@ views.organize = async (root) => {
   root.append(planBox);
 
   // Different styles for different cabinets
-  const roots = units.filter((u) => !u.parent_id && !u.is_damaged_bin);
+  const roots = units.filter((u) => !u.parent_id && (!u.is_damaged_bin || u.children));
   const zoneBox = h('div');
   root.append(section('Different styles for different cabinets',
     h('p', { class: 'muted', style: { margin: '0 0 14px', maxWidth: '68ch' } }, 'Each cabinet can sort its own way and take only certain pieces. For example, a small-parts case that takes tiny pieces sorted by exact part, next to a big cabinet sorted by category. Pieces go to the most specific cabinet that takes them.'),
@@ -830,7 +879,7 @@ views.organize = async (root) => {
     };
     renderValue();
     return h('tr', {},
-      h('td', {}, h('b', {}, u.name), h('div', { class: 'sub2' }, u.children ? plural(u.children, u.type === 'case' ? 'slot' : 'drawer') : u.type)),
+      h('td', {}, h('b', {}, u.name), h('div', { class: 'sub2' }, (u.children ? plural(u.children, u.type === 'case' ? 'slot' : 'drawer') : u.type) + (u.is_damaged_bin ? ', damaged pieces only' : ''))),
       h('td', {}, h('select', { 'aria-label': `Sorting style for ${u.name}`, onchange: (e) => save({ strategy: e.target.value || null }) },
         h('option', { value: '' }, `Default: ${labelOf(current).toLowerCase()}`),
         meta.strategies.map((x) => h('option', { value: x.id, selected: u.strategy === x.id }, x.label)))),
@@ -856,7 +905,23 @@ views.organize = async (root) => {
         h('dt', {}, 'Good'), h('dd', {}, st.pros),
         h('dt', {}, 'Watch out'), h('dd', {}, st.cons),
         h('dt', {}, 'Storage it needs'), h('dd', {}, st.storage),
-        r.reasons.length ? [h('dt', {}, 'For your collection'), h('dd', {}, r.reasons.join(' '))] : null)));
+        r.reasons.length ? [h('dt', {}, 'For your collection'), h('dd', {}, r.reasons.join(' '))] : null),
+      selected === 'pile' ? pileSettings() : null));
+  }
+  function pileSettings() {
+    const p = { ...meta.pile };
+    const save = async (patch) => {
+      Object.assign(p, patch);
+      try { await api('/settings', { method: 'PUT', body: { pile_threshold: p.threshold, pile_by: p.by } }); await loadMeta(); toast('Saved.'); preview(); } catch (e) { fail(e); }
+    };
+    return h('div', { class: 'pile-settings' },
+      h('h3', {}, 'How the mixed bins work'),
+      h('div', { class: 'grid2', style: { gap: '14px', maxWidth: '640px' } },
+        fld('Give a kind its own drawer at', h('div', { class: 'row', style: { flexWrap: 'nowrap', gap: '8px' } },
+          h('input', { type: 'number', min: 2, max: 500, value: p.threshold, style: { width: '90px' }, onchange: (e) => save({ threshold: Math.max(2, Number(e.target.value) || 20) }) }), h('span', {}, 'pieces'))),
+        fld('What counts as one kind', h('select', { onchange: (e) => save({ by: e.target.value }) },
+          Object.entries(p.options).map(([k, l]) => h('option', { value: k, selected: p.by === k }, l))))),
+      h('p', { class: 'small', style: { margin: '10px 0 0', maxWidth: '68ch' } }, 'When a kind reaches that count, the Storage page lists it under Ready to take out, with the empty drawer to move it into. You can use this style for just one cabinet below, and keep a sorted cabinet next to it.'));
   }
   async function preview() {
     planBox.replaceChildren(spinner('Working out the moves'));
@@ -1072,8 +1137,36 @@ views.settings = async (root) => {
   const link = (href, text) => h('a', { href, target: '_blank' }, text);
   const note = (...kids) => h('p', { class: 'muted', style: { margin: 0 } }, kids);
 
+  const num = (n) => Number(n || 0).toLocaleString();
+  const catBox = h('div', { class: 'col' });
+  async function renderCatalog() {
+    const c = await api('/catalog');
+    const fileIn = h('input', { type: 'file', multiple: true, accept: '.txt,.tab,.tsv,.xml,text/plain,text/xml', style: { display: 'none' }, onchange: async (e) => {
+      const files = await Promise.all([...e.target.files].map(async (f) => ({ name: f.name, text: await f.text() })));
+      if (!files.length) return;
+      try {
+        const r = await api('/catalog/bricklink', { method: 'POST', body: { files } });
+        toast(`Added from BrickLink: ${Object.entries(r.added).map(([k, n]) => `${num(n)} ${k === 'part' ? 'parts' : k === 'minifig' ? 'minifigs' : k === 'set' ? 'sets' : k}`).join(', ')}.`);
+        renderCatalog();
+      } catch (er) { fail(er); }
+    } });
+    const bl = c.bricklink;
+    catBox.replaceChildren(
+      note(`Built into the app: ${num(c.parts)} parts, ${num(c.minifigs)} minifigs, ${num(c.sets)} sets and ${num(c.elements)} LEGO element ids. Typing a number or a name in Scan & add looks it up here, with no key and no internet.`),
+      h('p', { class: 'small muted', style: { margin: 0 } }, `Catalog from ${c.source || 'Rebrickable'}${c.built ? `, ${c.built}` : ''}. It uses BrickLink’s numbers for most parts. Each new version of the app brings the latest one.`),
+      h('div', { class: 'callout col', style: { gap: '8px' } },
+        h('b', {}, bl ? `BrickLink’s catalog is added (${bl.imported})` : 'Add BrickLink’s own catalog'),
+        bl ? note(`${num(bl.parts)} parts, ${num(bl.minifigs)} minifigs and ${num(bl.sets)} sets with BrickLink numbers, like sw0001 and 3626cpb0300. These come first in lookups.`)
+          : note('For BrickLink’s exact numbers, like sw0001 for minifigs and 3626cpb0300 for printed heads: sign in on bricklink.com, open ', link('https://www.bricklink.com/catalogDownload.asp', 'Catalog Download'), ', and download Parts, Minifigures and Sets as a Tab-Delimited File. Then add the files here.'),
+        h('div', { class: 'row' },
+          h('label', { class: 'btn sm' }, bl ? 'Add newer files' : 'Add BrickLink files', fileIn),
+          bl ? h('button', { class: 'btn ghost sm', onclick: async () => { await api('/catalog/bricklink', { method: 'DELETE' }); toast('BrickLink’s catalog removed. The built-in catalog is still there.'); renderCatalog(); } }, 'Remove') : null)));
+  }
+  renderCatalog();
+
   root.append(h('div', { class: 'grid2', style: { alignItems: 'start' } },
     h('div', {},
+      section('Parts catalog', catBox),
       section('Claude', actions(test('anthropic')),
         h('div', { class: 'col' }, note('Answers questions about your collection and checks photos for color and damage. ', link('https://console.anthropic.com/', 'Get a key')),
           key('anthropic_key', 'API key'),
@@ -1098,7 +1191,7 @@ views.settings = async (root) => {
           h('p', { class: 'small', style: { margin: '4px 0 -6px', fontWeight: 600, color: 'var(--ink-2)' } }, 'Lower the value of damaged pieces by'),
           h('div', { class: 'grid3' }, ['minor', 'moderate', 'severe'].map((sev) => fld(`${sev[0].toUpperCase() + sev.slice(1)} damage, %`,
             h('input', { type: 'number', min: 0, max: 100, value: Math.round((s.damage_discounts?.[sev] ?? 0) * 100), oninput: (e) => { v.damage_discounts = { ...v.damage_discounts, [sev]: Number(e.target.value) / 100 }; } })))),
-          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.route_damaged, onchange: (e) => { v.route_damaged = e.target.checked; } }), 'Send damaged pieces to the repair bin'),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.route_damaged, onchange: (e) => { v.route_damaged = e.target.checked; } }), 'Keep damaged pieces in the damaged area, apart from everything else'),
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.auto_value, onchange: (e) => { v.auto_value = e.target.checked; } }), 'Look up the value when adding a piece'))),
       section('Backup',
         h('div', { class: 'col' },

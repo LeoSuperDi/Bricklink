@@ -186,3 +186,93 @@ test('minifig collections: parts by type, figures one per slot, and the advice n
   await call(`/storage/${ids[0]}`, 'DELETE');
   await call(`/storage/${fig[0]}`, 'DELETE');
 });
+
+async function clearAll() {
+  for (const i of await call('/items')) await call(`/items/${i.id}`, 'DELETE');
+  for (const u of (await call('/storage')).filter((x) => !x.parent_id)) await call(`/storage/${u.id}`, 'DELETE');
+}
+
+test('the built-in catalog names parts, sets and LEGO element ids offline', async () => {
+  const brick = await call('/catalog/resolve?q=3001');
+  assert.equal(brick.kind, 'part');
+  assert.equal(brick.name, 'Brick 2 x 4');
+  const set = await call('/catalog/resolve?q=75192');
+  assert.equal(set.kind, 'set');
+  assert.match(set.name, /Millennium Falcon/);
+  const el = await call('/catalog/resolve?q=4211398');
+  assert.equal(el.item_no, '3023');
+  assert.equal(el.color_name, 'Light Bluish Gray');
+  const found = await call('/search?q=' + encodeURIComponent('plate 1x2') + '&kind=part');
+  assert.equal(found[0].item_no, '3023');
+  const head = await call('/catalog/resolve?q=3626c&kind=part');
+  assert.equal(head.category, 'Minifig Heads');
+  const stats = await call('/catalog');
+  assert.ok(stats.parts > 10000 && stats.sets > 10000 && stats.minifigs > 5000);
+});
+
+test('BrickLink catalog files can be added and take priority', async () => {
+  const tab = 'Category ID\tCategory Name\tNumber\tName\tYear Released\n65\tStar Wars\tsw0001a\tBattle Droid Tan with Back Plate\t1999\n';
+  const xml = '<CATALOG><ITEM><ITEMTYPE>P</ITEMTYPE><ITEMID>3626cpb0300</ITEMID><ITEMNAME>Minifigure, Head Glasses &amp; Smile</ITEMNAME><CATEGORY>238</CATEGORY></ITEM></CATALOG>';
+  const cats = 'Category ID\tCategory Name\n238\tMinifigure, Head\n';
+  const r = await call('/catalog/bricklink', 'POST', { files: [{ name: 'Minifigures.txt', text: tab }, { name: 'Parts.xml', text: xml }, { name: 'categories.txt', text: cats }] });
+  assert.equal(r.added.minifig, 1);
+  assert.equal(r.added.part, 1);
+  const fig = await call('/catalog/resolve?q=sw0001a');
+  assert.equal(fig.kind, 'minifig');
+  assert.equal(fig.source, 'BrickLink');
+  const head = await call('/catalog/resolve?q=3626cpb0300');
+  assert.equal(head.name, 'Minifigure, Head Glasses & Smile');
+  assert.equal(head.category, 'Minifig Heads');
+  // Adding by number alone fills in the name.
+  const added = await call('/items', 'POST', { item_no: '3626cpb0300', color_id: 3, place: false });
+  assert.equal(added.item.name, 'Minifigure, Head Glasses & Smile');
+  await call('/catalog/bricklink', 'DELETE');
+  assert.equal(await call('/catalog/resolve?q=sw0001a'), null);
+});
+
+test('mixed bins: pieces pile up, then get taken out into their own drawer', async () => {
+  await clearAll();
+  await call('/settings', 'PUT', { org_strategy: 'pile', pile_threshold: 5 });
+  await call('/storage/bulk', 'POST', { name: 'Pile', rows: 1, cols: 4 });
+  const a = await call('/items', 'POST', { item_no: '3023', color_id: 11, qty: 3 });
+  assert.equal(a.item.location, 'Pile › Drawer 1');
+  assert.equal(a.suggestion.key, 'Mixed');
+  const b = await call('/items', 'POST', { item_no: '3001', color_id: 5, qty: 2 });
+  assert.equal(b.item.location, 'Pile › Drawer 1', 'different parts share the mixed bin');
+  const c = await call('/items', 'POST', { item_no: '3710', color_id: 11, qty: 2 });
+  assert.equal(c.suggestion.action, 'mixed');
+  assert.match(c.suggestion.reason, /5 Plates/);
+  const piles = await call('/organize/piles');
+  assert.equal(piles.ready.length, 1);
+  assert.equal(piles.ready[0].key, 'Plates');
+  assert.equal(piles.ready[0].to.path, 'Pile › Drawer 2');
+  const t = await call('/organize/piles/take-out', 'POST', { from_id: piles.ready[0].from.id, key: 'Plates' });
+  assert.equal(t.moved, 5);
+  const d = await call('/items', 'POST', { item_no: '3020', color_id: 11 });
+  assert.equal(d.item.location, 'Pile › Drawer 2', 'new plates go straight to their drawer');
+  const e = await call('/items', 'POST', { item_no: '3004', color_id: 5 });
+  assert.equal(e.item.location, 'Pile › Drawer 1', 'bricks still go in the mixed bin');
+  const plan = await call('/organize/plan?strategy=pile');
+  assert.equal(plan.moves.length, 0, 'the plan keeps things where they are');
+});
+
+test('damaged pieces go to their own area, sorted inside it, and nowhere else', async () => {
+  await clearAll();
+  await call('/settings', 'PUT', { org_strategy: 'category' });
+  const loose = await call('/items', 'POST', { item_no: '3023', color_id: 11, damaged: true });
+  assert.equal(loose.item.location, null, 'no damaged area yet, so it waits unsorted');
+  assert.match(loose.suggestion.reason, /damaged area/);
+  await call('/storage/bulk', 'POST', { name: 'Good', rows: 1, cols: 3 });
+  const area = await call('/storage/bulk', 'POST', { name: 'Damaged', rows: 1, cols: 3 });
+  const root = (await call('/storage')).find((u) => u.name === 'Damaged' && !u.parent_id);
+  await call(`/storage/${root.id}`, 'PUT', { is_damaged_bin: true });
+  const p = await call('/items', 'POST', { item_no: '3020', color_id: 11, damaged: true });
+  assert.equal(p.item.location, 'Damaged › Drawer 1');
+  assert.equal(p.suggestion.key, 'Plates');
+  const h2 = await call('/items', 'POST', { item_no: '3626c', color_id: 3, damaged: true });
+  assert.equal(h2.item.location, 'Damaged › Drawer 2', 'damaged heads get their own drawer in the damaged area');
+  const ok = await call('/items', 'POST', { item_no: '3022', color_id: 11 });
+  assert.equal(ok.item.location, 'Good › Drawer 1', 'good plates never go into the damaged area');
+  const p2 = await call('/items', 'POST', { item_no: '3710', color_id: 11, damaged: true });
+  assert.equal(p2.item.location, 'Damaged › Drawer 1');
+});

@@ -338,3 +338,19 @@ table.zones select, table.zones input { width: auto; max-width: 260px; }
 .stk.small .stk-body .stk-lbl { font-size: calc(var(--h) * .26); margin: 0; }
 .stk .dots { position: absolute; right: calc(var(--h) * .1); bottom: calc(var(--h) * .1); display: flex; flex-direction: row-reverse; gap: calc(var(--h) * .03); }
 .stk .dots i { width: calc(var(--h) * .09); height: calc(var(--h) * .09); border-radius: 50%; box-shadow: 0 0 0 .5px var(--gray); }
+
+/* Mixed bins: what's piling up and what's ready to take out */
+.piles { background: var(--paper); border: 2px solid var(--yellow); border-radius: 14px; padding: 18px 20px; margin-bottom: 28px; }
+.piles .cabinet-head { margin-bottom: 4px; }
+.piles .pile + .pile { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); }
+.piles-table { margin-top: 8px; }
+.piles-table td { padding-top: 7px; padding-bottom: 7px; vertical-align: middle; }
+.piles-table td.meter { width: 30%; }
+.piles-table td.num { white-space: nowrap; text-align: right; color: var(--ink-2); }
+.piles-table td.act { text-align: right; width: 1%; white-space: nowrap; }
+.piles-table tr.ready td:first-child { font-weight: 700; }
+.piles-table tr.ready .bar > i { background: var(--yellow); }
+.piles-table tr:not(.ready) td:first-child { color: var(--ink-2); }
+.cabinet.damaged .cabinet-frame { background: #b98d87; }
+.explain .pile-settings { margin-top: 18px; padding-top: 16px; border-top: 1px solid rgba(27,42,58,.15); }
+.explain .pile-settings h3 { margin: 0 0 12px; }

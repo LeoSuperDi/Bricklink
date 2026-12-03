@@ -5,8 +5,9 @@ A Mac app for your LEGO collection. It combines:
 - **Scanning like Brickognize.** Drop a photo, paste one, or hold a piece up to your MacBook's webcam to identify parts, sets and minifigs.
 - **Values like BrickEconomy.** Track what you paid and what things are worth now (new and used), see how much you've gained or lost, check growth, retirement dates and forecasts, and keep a wishlist with target prices.
 - **An organizer that tells you where things go.** Each time you add something, BrickVault shows you which cabinet and drawer to put it in, based on the sorting style you picked.
+- **The parts catalog built in.** Every part, minifig and set (65,000+ parts, 17,000+ minifigs, 28,000+ sets) and LEGO element ids, so typing a number or a name finds it with no key and no internet.
 - **Claude.** Ask questions about your collection, like "where are my red 1×2 plates?". Claude can tag damage and move items for you, and it can check a photo for damage and color.
-- **Damage tracking.** Mark pieces as damaged (scratched, cracked, bite marks, yellowed, and so on) and set how bad the damage is. Damaged pieces go to a repair bin and count for less in your value totals.
+- **Damage tracking.** Mark pieces as damaged (scratched, cracked, bite marks, yellowed, and so on) and set how bad the damage is. Damaged pieces go to their own area (a repair bin or a whole cabinet) and count for less in your value totals.
 
 Everything stays on your Mac. Your API keys are encrypted with the macOS Keychain.
 
@@ -51,13 +52,19 @@ npm run dist:mac     # or build BrickVault.dmg into ./dist
 | **BrickEconomy** | Set and minifig values, growth, retirement dates, forecasts | Needs BrickEconomy Premium |
 | **BrickLink** | Price guide for parts, sets and minifigs | Free: [register a consumer](https://www.bricklink.com/v2/api/register_consumer.page), then create an access token for IP `0.0.0.0` |
 
-Every key is optional. Without any keys, scanning, storage and organizing still work. A built-in list of common parts lets BrickVault name and sort them without a key.
+Every key is optional. Without any keys, scanning, storage and organizing still work.
+
+### The built-in parts catalog
+
+BrickVault ships with a full catalog of parts, minifigs and sets, plus LEGO element ids (the 6 or 7 digit number on LEGO bags and in instruction part lists, which tells you the part and the color). In **Scan & add**, type a number (`3001`, `75192`, `4211398`) or words (`plate 1x2`, `minifig head smile`) and it's found offline. The catalog comes from [Rebrickable's free downloads](https://rebrickable.com/downloads/), which use BrickLink's numbers for most parts, and each build of the app refreshes it (`npm run catalog`).
+
+BrickLink doesn't let apps download its catalog without your BrickLink sign-in, so to get BrickLink's exact numbers too (like `sw0001` for minifigs and `3626cpb0300` for printed heads): sign in on bricklink.com, open [Catalog Download](https://www.bricklink.com/catalogDownload.asp), download Parts, Minifigures and Sets as a **Tab-Delimited File** (XML works too), and add the files in **Settings › Parts catalog**. BrickLink's numbers then come first in every lookup.
 
 ---
 
 ## How the organizer works
 
-1. **Set up your storage** in the **Storage** tab. Add a cabinet with a grid of drawers (they're named A1, A2…), plus any single bins, boxes, shelves or cases. You can give each one a maximum number of pieces. Mark one bin as your **damaged/repair bin**.
+1. **Set up your storage** in the **Storage** tab. Add a cabinet with a grid of drawers (they're named A1, A2…), plus any single bins, boxes, shelves or cases. You can give each one a maximum number of pieces. Give damaged pieces their own area: mark a single bin as the **repair bin**, or mark a whole cabinet as the **damaged area**, where damaged pieces are sorted into its drawers like everything else. Only damaged pieces go there, and they never go anywhere else.
 2. **Pick a sorting style** in the **Sorting style** tab. The top of that page recommends the style that fits your collection and drawers best and explains why, and each style lists what it's best for, its strengths, its downsides and the storage it needs. Claude can explain it further too. The styles:
    - By part category (the classic BrickLink-seller setup)
    - By color
@@ -70,13 +77,14 @@ Every key is optional. Without any keys, scanning, storage and organizing still 
    - By theme
    - Minifig parts by type (heads, torsos, legs, hair and headgear, weapons and tools, accessories, capes and armor)
    - Complete minifigs, one slot each (loose minifig parts still go by type)
+   - Mixed bins, sort as they pile up: throw everything into a mixed bin. When one kind of piece reaches a count you pick (20 by default), the Storage page lists it under **Ready to take out** with the empty drawer to move it into. After that, new pieces of that kind go straight to their drawer. A "kind" can be the part category, the exact part, or the minifig part type.
 
    If your collection is mostly minifigs, the Storage page has a **Sample setup for minifigs** button: a display frame with one slot per figure, a drawer cabinet for minifig parts by type, a case for everything else, and a repair bin. Cabinets can also take only one kind of minifig part, such as a drawer cabinet just for heads.
 3. **Scan or add a piece.** BrickVault picks a drawer in this order:
-   1. If it's damaged and you have a repair bin, it goes there.
+   1. If it's damaged, it goes to the damaged area (and only there). If the damaged area is a cabinet, the steps below pick a drawer inside it.
    2. If you already have that exact part in that color, it goes in the same drawer.
    3. If a drawer has a **pinned rule** that matches (for example, "Technic pins" or "Blue only"), it goes there.
-   4. If a drawer is already labeled for that group and has room, it goes there.
+   4. If a drawer is already labeled for that group and has room, it goes there. With mixed bins, everything else goes in the mixed bin.
    5. Otherwise, the next empty drawer gets labeled for that group (including when the last one fills up).
    If cabinets have their own rules, steps 4 and 5 try the most specific cabinet that takes the piece first.
 4. **Use different styles for different cabinets** (optional). Each cabinet can have its own sorting style and take only certain pieces: a size, a kind of part, a color family, a category or a theme. For example, a small-parts case that takes only tiny pieces and sorts them by exact part, next to a big cabinet sorted by category. A piece goes to the most specific cabinet that takes it.
@@ -102,6 +110,7 @@ Code layout:
 - `electron/main.js` is the Mac app window.
 - `src/server.js` handles the app's internal requests.
 - `src/organizer.js` is the sorting engine.
+- `src/partsdb.js` is the built-in parts catalog and the BrickLink catalog import. `scripts/build-catalog.mjs` rebuilds `assets/catalog/catalog.json.gz`.
 - `src/integrations.js` talks to Brickognize, Rebrickable, BrickEconomy and BrickLink.
 - `src/claude.js` handles the assistant and photo analysis.
 - `public/` is the interface.

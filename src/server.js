@@ -4,9 +4,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initDb, db, hydrate, getSetting, setSetting, isSecretKey, logActivity, flush } from './db.js';
 import { COLORS, colorById, colorByName, inferCategory, commonPartName, COLOR_FAMILIES, SIZE_CLASSES, BROAD_GROUPS, MINIFIG_TYPES } from './catalog.js';
-import { STRATEGIES, activeStrategy, suggestLocation, applyPlacement, planReorganize, applyReorganize, unitPath, adviseStrategies } from './organizer.js';
+import { STRATEGIES, activeStrategy, suggestLocation, applyPlacement, planReorganize, applyReorganize, unitPath, adviseStrategies, pileReport, takeOut, PILE_BY, pileSettings } from './organizer.js';
 import * as api from './integrations.js';
 import { SHEETS, stickerList, stickersPdf, renameToNumbers } from './stickers.js';
+import { catalogFind, catalogResolve, catalogSearch, catalogStats, importBrickLink, clearBrickLink } from './partsdb.js';
 import { chat, resetChat, analyzePhoto, collectionSummary } from './claude.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -14,11 +15,17 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 
 
 const SETTING_KEYS = ['anthropic_key', 'rebrickable_key', 'brickeconomy_key', 'bricklink_consumer_key', 'bricklink_consumer_secret',
   'bricklink_token', 'bricklink_token_secret', 'currency', 'org_strategy', 'route_damaged', 'claude_model', 'claude_effort',
-  'damage_discounts', 'auto_value', 'auto_place'];
+  'damage_discounts', 'auto_value', 'auto_place', 'pile_by', 'pile_threshold'];
 
 const ITEM_FIELDS = ['kind', 'item_no', 'name', 'color_id', 'color_name', 'category', 'theme', 'year', 'image_url', 'qty', 'condition',
   'sealed', 'damaged', 'damage_tags', 'damage_notes', 'damage_severity', 'storage_id', 'from_set', 'purchase_price', 'purchase_date',
   'current_value', 'value_source', 'value_updated_at', 'tags', 'notes', 'source', 'external'];
+
+// A name and category from the built-in catalog, then the short list of common parts.
+function catalogInfo(kind, no) {
+  const hit = catalogFind(kind || 'part', no);
+  return hit || (kind === 'part' && commonPartName(no) ? { name: commonPartName(no) } : null);
+}
 
 const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
@@ -26,7 +33,15 @@ function normalizeItem(b) {
   const item = {};
   for (const f of ITEM_FIELDS) if (b[f] !== undefined) item[f] = b[f];
   if (item.item_no) item.item_no = String(item.item_no).trim();
-  if (item.item_no && !item.name && (item.kind || 'part') === 'part') item.name = commonPartName(item.item_no) || item.name;
+  if (item.item_no && !item.name) {
+    const hit = catalogInfo(item.kind || 'part', item.item_no);
+    if (hit) {
+      item.name = hit.name;
+      if (!item.category && hit.category) item.category = hit.category;
+      if (!item.theme && hit.theme) item.theme = hit.theme;
+      if (!item.year && hit.year) item.year = hit.year;
+    }
+  }
   if (item.color_id !== undefined && item.color_id !== null && item.color_id !== '') {
     item.color_id = Number(item.color_id);
     if (!item.color_name) item.color_name = colorById(item.color_id)?.name ?? null;
@@ -104,6 +119,7 @@ export function createApp() {
       colors: COLORS,
       strategies: Object.entries(STRATEGIES).map(([id, s]) => ({ id, label: s.label, description: s.description, best_for: s.best_for, pros: s.pros, cons: s.cons, storage: s.storage })),
       strategy: activeStrategy(),
+      pile: { ...pileSettings(), options: PILE_BY },
       zones: { minifig: MINIFIG_TYPES, size: SIZE_CLASSES, group: BROAD_GROUPS(), color_family: COLOR_FAMILIES },
       currency: getSetting('currency', 'USD'),
       keys: {
@@ -180,19 +196,43 @@ export function createApp() {
     }
     await Promise.all(tasks);
     const s = out.sources;
-    out.name = s.brickeconomy?.name || s.rebrickable?.name || s.bricklink?.name || (kind === 'part' ? commonPartName(no) : null);
-    out.theme = s.brickeconomy?.theme || s.rebrickable?.theme || null;
-    out.year = s.brickeconomy?.year || s.rebrickable?.year || s.bricklink?.year || null;
-    out.category = s.rebrickable?.category || (kind === 'part' ? inferCategory(out.name) : null);
+    const local = catalogInfo(kind, no);
+    if (local?.source) out.sources.catalog = local;
+    out.name = s.brickeconomy?.name || s.bricklink?.name || s.rebrickable?.name || local?.name || null;
+    out.theme = s.brickeconomy?.theme || s.rebrickable?.theme || local?.theme || null;
+    out.year = s.brickeconomy?.year || s.rebrickable?.year || s.bricklink?.year || local?.year || null;
+    out.category = kind === 'part' ? (local?.category || s.rebrickable?.category || inferCategory(out.name)) : null;
     if (s.rebrickable?.image_url) out.image_url = s.rebrickable.image_url;
+    else if (kind !== 'part' && local?.image_url && local.source !== 'BrickLink') out.image_url = local.image_url;
     out.history = db.all('SELECT date, value_new, value_used, source FROM price_history WHERE kind=? AND item_no=? ORDER BY date', kind, no);
     out.owned = db.all('SELECT * FROM items WHERE kind=? AND lower(item_no)=lower(?)', kind, no).map(hydrate).map((i) => ({ ...i, location: i.storage_id ? unitPath(i.storage_id) : null }));
     res.json(out);
   }));
 
+  // Name search: the built-in catalog first (instant, offline), Rebrickable online if that finds nothing.
   app.get('/api/search', ah(async (req, res) => {
-    res.json(await api.rebrickableSearch(req.query.q || '', req.query.kind || 'part'));
+    const kind = ['part', 'minifig', 'set'].includes(req.query.kind) ? req.query.kind : 'any';
+    const found = catalogSearch(req.query.q || '', { kind, limit: Number(req.query.limit) || 24 })
+      .map((r) => ({ ...r, image_url: r.image_url || (r.kind === 'part' ? `https://img.bricklink.com/ItemImage/PL/${r.item_no}.png` : api.bricklinkImage(r.kind, r.item_no)) }));
+    if (!found.length && getSetting('rebrickable_key')) return res.json(await api.rebrickableSearch(req.query.q || '', kind === 'any' ? 'part' : kind));
+    res.json(found);
   }));
+
+  // What a typed number is: a part, minifig, set or LEGO element id.
+  app.get('/api/catalog/resolve', (req, res) => {
+    const r = catalogResolve(req.query.q || '', req.query.kind || 'any');
+    res.json(r ? { ...r, image_url: r.image_url || api.bricklinkImage(r.kind, r.item_no, r.color_id) } : null);
+  });
+  app.get('/api/catalog', (req, res) => res.json(catalogStats()));
+  // Files from BrickLink's Catalog Download page: [{ name, text, kind? }].
+  app.post('/api/catalog/bricklink', (req, res) => {
+    const files = Array.isArray(req.body?.files) ? req.body.files : [];
+    if (!files.length) return res.status(400).json({ error: 'Choose at least one file from BrickLink’s Catalog Download page.' });
+    const r = importBrickLink(files);
+    logActivity('catalog', `Added BrickLink catalog files: ${Object.entries(r.added).map(([k, n]) => `${n} ${k}`).join(', ')}`);
+    res.json(r);
+  });
+  app.delete('/api/catalog/bricklink', (req, res) => res.json(clearBrickLink()));
 
   // ---------- items ----------
   app.get('/api/items', (req, res) => {
@@ -220,7 +260,7 @@ export function createApp() {
 
   app.post('/api/suggest', (req, res) => {
     const item = { qty: 1, kind: 'part', ...req.body };
-    if (item.kind === 'part' && !item.name && item.item_no) item.name = commonPartName(item.item_no);
+    if (!item.name && item.item_no) { const hit = catalogInfo(item.kind, item.item_no); if (hit) { item.name = hit.name; item.category ||= hit.category; } }
     if (item.color_id != null && !item.color_name) item.color_name = colorById(item.color_id)?.name;
     if (item.kind === 'part' && !item.category) item.category = inferCategory(item.name);
     res.json(suggestLocation(item, { excludeItemId: req.body.id ?? null }));
@@ -319,9 +359,9 @@ export function createApp() {
     const rows = Math.min(Math.max(Number(b.rows) || 1, 1), 26);
     const cols = Math.min(Math.max(Number(b.cols) || 1, 1), 50);
     const ids = db.transaction(() => {
-      const parent = db.run('INSERT INTO storage_units(name,type,accepts,sort_order,strategy,rule) VALUES(?,?,?,?,?,?)',
+      const parent = db.run('INSERT INTO storage_units(name,type,accepts,sort_order,strategy,rule,is_damaged_bin) VALUES(?,?,?,?,?,?,?)',
         b.name || 'Cabinet', b.type || 'cabinet', b.accepts || 'parts', Number(b.sort_order) || 0,
-        STRATEGIES[b.strategy] ? b.strategy : null, b.rule && Object.keys(b.rule).length ? JSON.stringify(b.rule) : null).lastInsertRowid;
+        STRATEGIES[b.strategy] ? b.strategy : null, b.rule && Object.keys(b.rule).length ? JSON.stringify(b.rule) : null, b.is_damaged_bin ? 1 : 0).lastInsertRowid;
       const out = [parent];
       let n = 0;
       for (let r = 0; r < rows; r++) {
@@ -372,6 +412,12 @@ export function createApp() {
 
   // ---------- organization ----------
   app.get('/api/organize/advice', (req, res) => res.json(adviseStrategies()));
+  app.get('/api/organize/piles', (req, res) => res.json(pileReport()));
+  app.post('/api/organize/piles/take-out', (req, res) => {
+    const r = takeOut(req.body.from_id, req.body.key, req.body.to_id);
+    logActivity('organize', `Took ${r.moved} ${r.key} out of ${r.from} into ${r.to}`);
+    res.json(r);
+  });
 
   app.get('/api/organize/plan', (req, res) => {
     const s = STRATEGIES[req.query.strategy] ? req.query.strategy : activeStrategy();

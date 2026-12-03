@@ -29,7 +29,7 @@ function guide(type, no, color, cond, kind) {
     avg_price: prices.length ? String(prices.reduce((a, b) => a + b, 0) / prices.length) : '0.0000',
     qty_avg_price: units ? String(p.reduce((n, [q, x]) => n + q * x, 0) / units) : '0.0000',
     unit_quantity: p.length, total_quantity: units,
-    price_detail: p.map(([q, x]) => (kind === 'sold' ? { quantity: q, unit_price: String(x), date_ordered: '2026-11-01T00:00:00.000Z' } : { quantity: q, unit_price: String(x), shipping_available: true })),
+    price_detail: p.map(([q, x, daysAgo = 60]) => (kind === 'sold' ? { quantity: q, unit_price: String(x), date_ordered: new Date(Date.now() - daysAgo * 86400000).toISOString() } : { quantity: q, unit_price: String(x), shipping_available: true })),
   };
 }
 
@@ -113,6 +113,25 @@ test('prices are the 6-month sold average, leaving out an odd sale, then BrickVa
   assert.equal(l.price, 0.084);
   assert.match(l.price_note.steps.map((s) => s[0]).join(' | '), /Store sale −20%/);
   await call('/store/settings', 'PUT', { sale_pct: 0 });
+});
+
+test('when recent sales are clearly higher than the 6-month average, the price follows them', async () => {
+  // Sold for about 1.00 months ago; the last weeks went for about 1.50.
+  setMarket('PART', '3001', 1, 'U', 'sold', [[1, 1.0, 150], [1, 1.05, 120], [1, 0.95, 90], [1, 1.0, 70], [1, 1.5, 12], [1, 1.45, 5]]);
+  const white = await add({ item_no: '3001', color_id: 1, qty: 4 });
+  await call('/store/list', 'POST', { item_ids: [white.id] });
+  await call('/store/refresh', 'POST', { item_ids: [white.id] });
+  let l = await listingFor(white.id);
+  assert.equal(l.market.used_recent, 1);
+  assert.equal(l.price, 1.48);
+  assert.match(l.price_note.steps[1][0], /Recent sales are higher/);
+  // Switched off, it's the plain 6-month average.
+  await call('/store/settings', 'PUT', { use_recent: false });
+  await call('/store/refresh', 'POST', { item_ids: [white.id], force: true });
+  l = await listingFor(white.id);
+  assert.equal(l.price, 1.16);
+  await call('/store/settings', 'PUT', { use_recent: true });
+  await call(`/store/listings/${l.id}`, 'PUT', { active: false });
 });
 
 test('a color with no sales, or one the part was never made in, is ignored', async () => {

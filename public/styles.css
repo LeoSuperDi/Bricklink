@@ -397,8 +397,11 @@ img.thumb.photo { border: 2px solid var(--yellow); }
 .chip.flag { background: #e8f3ec; color: var(--green); }
 .list.store tr.off td { opacity: .55; }
 .list.store td.num b { font-size: 15px; }
-.list.steps { width: 100%; max-width: 460px; }
+.list.steps { width: 100%; max-width: 600px; }
 .list.steps td { padding: 7px 0; font-size: 14px; }
 .list.steps td.num { padding-left: 24px; white-space: nowrap; }
 .list.steps tr:last-child td { border-top: 1.5px solid var(--ink); }
 .list.store .chip { white-space: nowrap; }
+.list.store tr.rising td { background: #eef8f1; }
+.list.store tr.rising td:first-child { box-shadow: inset 4px 0 0 var(--green); }
+.chip.rising { background: var(--green); color: #fff; }

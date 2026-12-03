@@ -1310,6 +1310,7 @@ const marketText = (l) => {
   if (!m) return h('span', { class: 'muted' }, 'Not checked yet');
   if (m.status === 'wrong_color') return h('span', { class: 'chip warn', title: 'BrickLink doesn’t list this part in this color, so its prices are ignored.' }, 'Not made in this color?');
   if (m.status === 'no_sales') return h('span', { class: 'chip', title: 'Nothing sold in this color and condition in the last 6 months, so there’s no average to use.' }, 'No sales in this color');
+  if (m.used_recent) return h('div', { title: `6-month average ${money(m.six_avg)}. The last weeks' sales are higher, so they're used.` }, money(m.avg), h('div', { class: 'sub2', style: { color: 'var(--green)' } }, `recent sales, +${Math.round((m.recent_avg / m.six_avg - 1) * 100)}%`));
   return h('div', {}, money(m.avg), h('div', { class: 'sub2' }, `${plural(m.sales, 'sale')}${m.ignored ? `, ${m.ignored} left out` : ''}`));
 };
 function storeStatus(l) {
@@ -1347,12 +1348,13 @@ views.store = async (root) => {
       h('button', { class: 'btn primary', disabled: !s.keys, onclick: () => syncSheet(render) }, s.changes ? `Review ${plural(s.changes, 'change')}` : 'Check BrickLink')));
     statsEl.replaceChildren(...[
       !s.keys ? h('div', { class: 'callout', style: { marginBottom: '24px' } }, h('b', {}, 'Connect your BrickLink store'), h('p', { style: { margin: '6px 0 10px' } }, 'Add your four BrickLink API keys in Settings. Then BrickVault can get prices, read your store and send changes to it.'), h('a', { class: 'btn sm', href: '#/settings' }, 'Open Settings')) : null,
-      h('div', { class: 'stats' },
+      h('div', { class: 'stats' }, ...[
         stat('For sale', plural(s.listed, 'lot'), `${s.pieces.toLocaleString()} pieces`),
         stat('Store value', money(s.value, 2), 'at your prices'),
         stat('On BrickLink', `${s.on_bricklink}`, s.last_push ? `last sent ${new Date(s.last_push).toLocaleString()}` : 'nothing sent yet'),
         stat('Waiting to send', `${s.changes}`, s.attention ? `${s.attention} need a look` : 'all priced'),
-        stat('BrickLink API today', `${s.calls_today.toLocaleString()}`, `${s.calls_left.toLocaleString()} calls left`)),
+        s.rising ? stat('Rising', `${s.rising}`, 'priced from recent sales') : null,
+        stat('BrickLink API today', `${s.calls_today.toLocaleString()}`, `${s.calls_left.toLocaleString()} calls left`)].filter(Boolean)),
       h('p', { class: 'small muted', style: { margin: '-18px 0 22px' } }, s.last_refresh ? `Prices checked ${new Date(s.last_refresh).toLocaleString()}. ` : 'Prices haven’t been checked yet. ',
         d.settings.auto_refresh ? 'They’re checked once a day while the app is open' : 'Daily checking is off',
         d.settings.auto_refresh && d.settings.auto_push ? (s.synced_once ? ', and changes are sent to BrickLink after.' : '. After your first sync, changes are sent to BrickLink after each check.') : '.')].filter(Boolean));
@@ -1370,26 +1372,27 @@ views.store = async (root) => {
             h('button', { class: 'btn sm', onclick: async () => { await api('/store/list', { method: 'POST', body: { item_ids: [a.item.id], price_mode: 'manual', manual_price: a.suggested } }); await api(`/store/alerts/${a.item.id}`, { method: 'DELETE' }); toast(`Listed at ${money(a.suggested)}.`); render(); } }, `Sell at ${money(a.suggested)}`),
             h('button', { class: 'btn sm ghost', onclick: async () => { await api(`/store/alerts/${a.item.id}`, { method: 'DELETE' }); render(); } }, 'Dismiss')))))))) : '');
     const seg = (items, cur, onPick) => h('div', { class: 'seg', role: 'radiogroup' }, items.map(([v, l]) => h('button', { class: cur === v ? 'on' : '', onclick: () => onPick(v) }, l)));
-    bar.replaceChildren(...[seg([['all', 'All'], ['attention', 'Needs a look'], ['changes', 'Waiting to send'], ['off', 'Not for sale']], st.filter, (v) => { st.filter = v; render(); }),
+    bar.replaceChildren(...[seg([['all', 'All'], ['rising', `Rising${s.rising ? ` (${s.rising})` : ''}`], ['attention', 'Needs a look'], ['changes', 'Waiting to send'], ['off', 'Not for sale']], st.filter, (v) => { st.filter = v; render(); }),
       s.unlisted ? h('button', { class: 'btn', onclick: () => listDialog(s.unlisted, render) }, `List pieces (${s.unlisted.toLocaleString()} not listed)`) : null].filter(Boolean));
     if (!d.listings.length) {
       list.replaceChildren(h('div', { class: 'empty' }, st.filter === 'all'
         ? [h('h2', {}, 'Nothing for sale yet'), h('p', {}, 'List pieces from your inventory, or bring in what’s already in your BrickLink store with Check BrickLink. Each lot gets the 6-month sold average for its exact color and condition, and your discounts.'),
           s.unlisted ? h('button', { class: 'btn primary', onclick: () => listDialog(s.unlisted, render) }, 'List pieces') : h('a', { class: 'btn primary', href: '#/scan' }, 'Add pieces first')]
+        : st.filter === 'rising' ? [h('h2', {}, 'Nothing rising right now'), h('p', {}, 'When a piece’s recent sales are clearly above its 6-month average, it’s priced from the recent ones and shows here.')]
         : [h('h2', {}, 'Nothing here'), h('p', {}, 'Every lot is priced and in step with BrickLink.')]));
       return;
     }
     list.replaceChildren(h('table', { class: 'list store' },
       h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Piece'), h('th', { class: 'num' }, 'For sale'), h('th', {}, '6-month average'), h('th', { class: 'num' }, 'Your price'), h('th', {}, 'On BrickLink'), h('th', {}, ''))),
-      h('tbody', {}, d.listings.map((l) => h('tr', { class: 'click' + (l.active ? '' : ' off'), tabindex: 0, onclick: () => listingSheet(l.id, render), onkeydown: (e) => { if (e.key === 'Enter') listingSheet(l.id, render); } },
+      h('tbody', {}, d.listings.map((l) => h('tr', { class: 'click' + (l.active ? '' : ' off') + (l.market?.used_recent && l.price_mode === 'auto' ? ' rising' : ''), tabindex: 0, onclick: () => listingSheet(l.id, render), onkeydown: (e) => { if (e.key === 'Enter') listingSheet(l.id, render); } },
         h('td', {}, img(itemPic(l.item))),
         h('td', {}, h('div', { class: 'itemno' }, l.item.name || l.item.item_no),
           h('div', { class: 'sub2 row', style: { gap: '7px' } }, `${l.item.kind === 'part' ? '' : kindLabel[l.item.kind] + ' '}${l.item.item_no}`, l.item.color_name ? h('span', { class: 'row', style: { gap: '5px', flexWrap: 'nowrap' } }, swatch(l.item), l.item.color_name) : null, h('span', {}, condText(l.item.condition)), l.item.damaged ? h('span', { class: 'chip dmg' }, 'Damaged') : null)),
         h('td', { class: 'num' }, `${l.want.qty}`, l.keep_qty ? h('div', { class: 'sub2' }, `${l.keep_qty} kept`) : null),
         h('td', {}, marketText(l)),
-        h('td', { class: 'num' }, l.price != null ? h('b', {}, money(l.price)) : h('span', { class: 'muted' }, '–'), h('div', { class: 'sub2' }, l.price_mode === 'manual' ? 'your price' : (l.price_note?.steps?.length > 1 ? l.price_note.steps.slice(1).map((x) => x[0].replace(/ \(.*\)/, '')).join(', ') : ''))),
+        h('td', { class: 'num' }, l.price != null ? h('b', {}, money(l.price)) : h('span', { class: 'muted' }, '–'), h('div', { class: 'sub2' }, l.price_mode === 'manual' ? 'your price' : (l.price_note?.steps?.filter((x) => !/^Recent sales/.test(x[0])).length > 1 ? l.price_note.steps.slice(1).filter((x) => !/^Recent sales/.test(x[0])).map((x) => x[0].replace(/ \(.*\)/, '')).join(', ') : ''))),
         h('td', {}, l.bl_inventory_id ? h('div', {}, `${l.bl_qty} at ${money(l.bl_price)}`) : h('span', { class: 'muted' }, 'Not yet')),
-        h('td', {}, storeStatus(l)))))));
+        h('td', {}, h('div', { class: 'col', style: { gap: '4px', alignItems: 'flex-start' } }, l.market?.used_recent && l.price_mode === 'auto' ? h('span', { class: 'chip rising', title: `Recent sales are ${Math.round((l.market.recent_avg / l.market.six_avg - 1) * 100)}% above the 6-month average` }, '▲ Rising') : null, storeStatus(l))))))));
   }
   await render();
 };
@@ -1447,7 +1450,7 @@ async function listingSheet(id, done) {
       h('h3', {}, 'On BrickLink'),
       l.bl_inventory_id ? h('p', { style: { margin: 0 } }, `Lot ${l.bl_inventory_id}: ${l.bl_qty} at ${money(l.bl_price)}.`) : h('p', { class: 'muted', style: { margin: 0 } }, 'Not on BrickLink yet.'),
       l.change && l.change.op !== 'skip' ? h('p', { class: 'small' }, `Next sync: ${l.change.why}.`) : null,
-      h('p', { class: 'small muted' }, `Buyers see: “${l.want.description || 'no description'}”. Your private note on BrickLink: “${l.want.remarks}”. The BV# number keeps the lot linked to this piece.`)),
+      h('p', { class: 'small muted' }, `${l.want.description ? `Buyers see: “${l.want.description}”.` : 'No description for buyers.'} Your private note on BrickLink: “${l.want.remarks}”. The BV# number keeps the lot linked to this piece.`)),
     h('div', { class: 'row' },
       l.active ? h('button', { class: 'btn ghost', style: { color: 'var(--red)' }, onclick: () => put({ active: false }) }, l.bl_inventory_id ? 'Stop selling (removes it from BrickLink at the next sync)' : 'Stop selling')
         : h('button', { class: 'btn primary', onclick: () => put({ active: true }) }, 'Sell it again'),
@@ -1510,6 +1513,8 @@ function storeSettingsSheet(done) {
       h('div', { class: 'col' }, h('h3', { style: { margin: 0 } }, '6-month sold average'),
         fld('Count each sale', h('select', { onchange: (e) => { s.basis = e.target.value; } }, h('option', { value: 'avg', selected: s.basis === 'avg' }, 'Once, whatever its size'), h('option', { value: 'qty_avg', selected: s.basis === 'qty_avg' }, 'By how many pieces it had'))),
         chk('ignore_outliers', 'Leave out sales far from the rest (one odd sale can skew the average)'),
+        chk('use_recent', 'When recent sales are clearly higher than the 6-month average, price from the recent ones'),
+        h('div', { class: 'row' }, fld('Recent means the last (days)', num('recent_days', { min: 7, max: 150 })), fld('Clearly higher means by (%)', num('recent_rise_pct', { min: 1, max: 500 })), fld('With at least (sales)', num('recent_min_sales', { min: 1, max: 50 }))),
         h('div', { class: 'row' }, fld('Raise or lower every auto price by (%)', num('adjust_pct', { step: 1, min: -90, max: 500 }))),
         h('p', { class: 'small muted', style: { margin: 0 } }, 'Colors with no sales in 6 months, and colors a part was never made in, are ignored: those lots keep their price and show under Needs a look.')),
       h('div', { class: 'col' }, h('h3', { style: { margin: 0 } }, 'Condition discounts (%)'), h('div', { class: 'grid3' }, conds),

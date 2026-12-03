@@ -18,6 +18,10 @@ import * as api from './integrations.js';
 export const STORE_DEFAULTS = {
   basis: 'avg', // 'avg': every sale counts once. 'qty_avg': weighted by how many pieces each sale had.
   ignore_outliers: true, // leave out single sales far from the rest (one odd sale can skew a 6-month average)
+  use_recent: true, // when recent sales are clearly higher than the 6-month average, price from them
+  recent_days: 30,
+  recent_rise_pct: 15,
+  recent_min_sales: 2,
   adjust_pct: 0, // + or - on top of the 6-month average, for every auto-priced lot
   condition_discounts: { new: 0, like_new: 0, good: 0, fair: 10, poor: 25, used: 0 },
   damaged_discount: true, // use the damage discounts from Settings for damaged pieces
@@ -42,9 +46,11 @@ export function storeSettings() {
 export function saveStoreSettings(patch) {
   const cur = getSetting('store', {}) || {};
   const next = { ...cur, ...patch };
-  for (const n of ['adjust_pct', 'sale_pct', 'min_price', 'jump_pct', 'max_drop_pct', 'daily_budget']) if (next[n] !== undefined) next[n] = Number(next[n]) || 0;
+  for (const n of ['adjust_pct', 'sale_pct', 'min_price', 'jump_pct', 'max_drop_pct', 'daily_budget', 'recent_days', 'recent_rise_pct', 'recent_min_sales']) if (next[n] !== undefined) next[n] = Number(next[n]) || 0;
   next.adjust_pct = Math.max(-90, Math.min(500, next.adjust_pct || 0));
   next.sale_pct = Math.max(0, Math.min(95, next.sale_pct || 0));
+  if (next.recent_days !== undefined) next.recent_days = Math.max(7, Math.min(150, next.recent_days || 30));
+  if (next.recent_min_sales !== undefined) next.recent_min_sales = Math.max(1, next.recent_min_sales || 2);
   if (next.daily_budget) next.daily_budget = Math.max(100, Math.min(5000, next.daily_budget));
   setSetting('store', next);
   for (const l of db.all('SELECT id FROM listings')) reprice(l.id);
@@ -58,8 +64,18 @@ const round = (p) => (p < 1 ? Math.round(p * 1000) / 1000 : Math.round(p * 100) 
 const hasKeys = () => !!(getSetting('bricklink_consumer_key') && getSetting('bricklink_token'));
 
 // ---------------------------------------------------------------- market prices
-/** The 6-month average from BrickLink's individual sales, leaving out odd ones if asked. */
-export function soldAverage(sales, { basis = 'avg', ignore_outliers = true } = {}) {
+const mean = (list, basis) => {
+  const units = list.reduce((n, s) => n + s.qty, 0);
+  return basis === 'qty_avg' ? list.reduce((n, s) => n + s.qty * s.price, 0) / units : list.reduce((n, s) => n + s.price, 0) / list.length;
+};
+
+/**
+ * The price from BrickLink's individual sales over the last 6 months, leaving out odd ones if asked.
+ * If the sales of the last few weeks are clearly higher than the 6-month average, the price follows
+ * them, so a piece that's going up isn't sold at what it was worth months ago.
+ */
+export function soldAverage(sales, opts = {}) {
+  const { basis = 'avg', ignore_outliers = true, use_recent = true, recent_days = 30, recent_rise_pct = 15, recent_min_sales = 2, now = Date.now() } = opts;
   let use = sales.filter((s) => s.price > 0 && s.qty > 0);
   let ignored = 0;
   if (ignore_outliers && use.length >= 4) {
@@ -70,10 +86,14 @@ export function soldAverage(sales, { basis = 'avg', ignore_outliers = true } = {
     ignored = use.length - kept.length;
     use = kept;
   }
-  if (!use.length) return { avg: null, sales: 0, units: 0, ignored };
+  if (!use.length) return { avg: null, six_avg: null, sales: 0, units: 0, ignored, recent_avg: null, recent_sales: 0, used_recent: false };
   const units = use.reduce((n, s) => n + s.qty, 0);
-  const avg = basis === 'qty_avg' ? use.reduce((n, s) => n + s.qty * s.price, 0) / units : use.reduce((n, s) => n + s.price, 0) / use.length;
-  return { avg, sales: use.length, units, ignored };
+  const six = mean(use, basis);
+  const since = now - recent_days * 86400000;
+  const recent = use.filter((s) => s.date && Date.parse(s.date) >= since);
+  const recentAvg = recent.length ? mean(recent, basis) : null;
+  const usedRecent = !!(use_recent && recentAvg && recent.length >= recent_min_sales && recent.length < use.length && recentAvg >= six * (1 + recent_rise_pct / 100));
+  return { avg: usedRecent ? recentAvg : six, six_avg: six, sales: use.length, units, ignored, recent_avg: recentAvg, recent_sales: recent.length, used_recent: usedRecent };
 }
 
 /** Colors this part is made in: BrickLink's list when your keys are set (kept for 30 days), else the catalog's. */
@@ -100,7 +120,7 @@ export async function marketPrice(item, { stock = false, force = false } = {}) {
   const saved = db.get('SELECT * FROM market_prices WHERE kind = ? AND item_no = ? AND color_id = ? AND cond = ? AND date = ?', ...key, today());
   if (saved && !force && (!stock || saved.stock_lots != null || saved.status !== 'ok')) return saved;
   const s = storeSettings();
-  const row = { status: 'ok', avg: null, bl_avg: null, bl_qty_avg: null, sales: 0, units: 0, ignored: 0, min: null, max: null, stock_min: null, stock_avg: null, stock_lots: null };
+  const row = { status: 'ok', avg: null, six_avg: null, recent_avg: null, recent_sales: 0, used_recent: 0, bl_avg: null, bl_qty_avg: null, sales: 0, units: 0, ignored: 0, min: null, max: null, stock_min: null, stock_avg: null, stock_lots: null };
   if (item.kind === 'part' && colorKey(item) >= 0) {
     const known = await knownColors(item.item_no);
     if (known.length && !known.includes(colorKey(item))) row.status = 'wrong_color';
@@ -108,18 +128,19 @@ export async function marketPrice(item, { stock = false, force = false } = {}) {
   if (row.status === 'ok') {
     const g = await api.bricklinkGuide(item.kind, item.item_no, colorKey(item), blCond(item), 'sold');
     const a = soldAverage(g.detail.length ? g.detail : (g.avg ? [{ qty: g.units || 1, price: g.avg }] : []), s);
-    Object.assign(row, { avg: a.avg, bl_avg: g.avg, bl_qty_avg: g.qty_avg, sales: a.sales, units: a.units, ignored: a.ignored, min: g.min, max: g.max });
+    Object.assign(row, { avg: a.avg, six_avg: a.six_avg, recent_avg: a.recent_avg, recent_sales: a.recent_sales, used_recent: a.used_recent ? 1 : 0, bl_avg: g.avg, bl_qty_avg: g.qty_avg, sales: a.sales, units: a.units, ignored: a.ignored, min: g.min, max: g.max });
     if (!a.avg) row.status = 'no_sales';
     if (stock && row.status === 'ok') {
       const st = await api.bricklinkGuide(item.kind, item.item_no, colorKey(item), blCond(item), 'stock');
       Object.assign(row, { stock_min: st.min, stock_avg: st.avg, stock_lots: st.lots });
     }
   }
-  db.run(`INSERT INTO market_prices(kind, item_no, color_id, cond, date, status, avg, bl_avg, bl_qty_avg, sales, units, ignored, min, max, stock_min, stock_avg, stock_lots)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind, item_no, color_id, cond, date) DO UPDATE SET status=excluded.status, avg=excluded.avg, bl_avg=excluded.bl_avg,
+  db.run(`INSERT INTO market_prices(kind, item_no, color_id, cond, date, status, avg, bl_avg, bl_qty_avg, sales, units, ignored, min, max, stock_min, stock_avg, stock_lots, six_avg, recent_avg, recent_sales, used_recent)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind, item_no, color_id, cond, date) DO UPDATE SET status=excluded.status, avg=excluded.avg, bl_avg=excluded.bl_avg,
+    six_avg=excluded.six_avg, recent_avg=excluded.recent_avg, recent_sales=excluded.recent_sales, used_recent=excluded.used_recent,
     bl_qty_avg=excluded.bl_qty_avg, sales=excluded.sales, units=excluded.units, ignored=excluded.ignored, min=excluded.min, max=excluded.max,
     stock_min=excluded.stock_min, stock_avg=excluded.stock_avg, stock_lots=excluded.stock_lots`,
-  ...key, today(), row.status, row.avg, row.bl_avg, row.bl_qty_avg, row.sales, row.units, row.ignored, row.min, row.max, row.stock_min, row.stock_avg, row.stock_lots);
+  ...key, today(), row.status, row.avg, row.bl_avg, row.bl_qty_avg, row.sales, row.units, row.ignored, row.min, row.max, row.stock_min, row.stock_avg, row.stock_lots, row.six_avg, row.recent_avg, row.recent_sales, row.used_recent);
   return db.get('SELECT * FROM market_prices WHERE kind = ? AND item_no = ? AND color_id = ? AND cond = ? AND date = ?', ...key, today());
 }
 
@@ -167,7 +188,11 @@ export function priceFor(item, listing, market, s = storeSettings()) {
     if (market.status === 'wrong_color') return { price: null, steps, note: 'BrickLink doesn’t list this part in this color, so its prices are ignored. Check the color, or set a price.' };
     if (market.status === 'no_sales') return { price: null, steps, note: 'No sales in this color and condition in the last 6 months, so there’s no average to use. Set a price.' };
     p = market.avg;
-    steps.push([`6-month sold average (${market.sales} sale${market.sales === 1 ? '' : 's'}${market.ignored ? `, ${market.ignored} unusual left out` : ''})`, p]);
+    const left = market.ignored ? `, ${market.ignored} unusual left out` : '';
+    if (market.used_recent) {
+      steps.push([`6-month sold average (${market.sales} sale${market.sales === 1 ? '' : 's'}${left})`, market.six_avg]);
+      steps.push([`Recent sales are higher: last ${s.recent_days} days' average (${market.recent_sales} sales, +${Math.round((market.recent_avg / market.six_avg - 1) * 100)}%)`, p]);
+    } else steps.push([`6-month sold average (${market.sales} sale${market.sales === 1 ? '' : 's'}${left})`, p]);
     if (s.adjust_pct) { p *= 1 + s.adjust_pct / 100; steps.push([`${s.adjust_pct > 0 ? '+' : ''}${s.adjust_pct}% on all auto prices`, p]); }
   }
   const cd = Number(s.condition_discounts[item.condition] || 0);
@@ -280,7 +305,7 @@ export function listListings({ filter } = {}) {
   const rows = db.all('SELECT id FROM listings ORDER BY id DESC').map((r) => listing(r.id));
   const by = {
     active: (l) => l.active, attention: (l) => l.hold || l.flag || l.price == null || l.sync_error || l.price_note?.market === 'wrong_color' || l.price_note?.market === 'no_sales',
-    changes: (l) => l.change, flagged: (l) => l.flag, off: (l) => !l.active,
+    changes: (l) => l.change, flagged: (l) => l.flag, off: (l) => !l.active, rising: (l) => l.market?.used_recent && l.price_mode === 'auto',
   }[filter];
   return by ? rows.filter(by) : rows;
 }
@@ -542,6 +567,7 @@ export function storeSummary() {
     changes: all.filter((l) => l.change && l.change.op !== 'skip').length,
     attention: listListings({ filter: 'attention' }).length,
     alerts: priceAlerts().length,
+    rising: all.filter((l) => l.active && l.price_mode === 'auto' && l.market?.used_recent).length,
     last_refresh: getSetting('store_last_refresh', null), last_pull: getSetting('store_last_pull', null), last_push: getSetting('store_last_push', null),
     synced_once: !!getSetting('store_synced_once', false), calls_today: api.bricklinkCallsToday(), calls_left: api.bricklinkCallsLeft(), keys: hasKeys(),
     unlisted: db.get('SELECT COUNT(*) AS n FROM items i WHERE qty > 0 AND NOT EXISTS (SELECT 1 FROM listings l WHERE l.item_id = i.id)').n,

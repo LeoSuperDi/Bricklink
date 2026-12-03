@@ -167,6 +167,10 @@ CREATE TABLE IF NOT EXISTS market_prices (
   stock_min REAL,
   stock_avg REAL,
   stock_lots INTEGER,
+  six_avg REAL,
+  recent_avg REAL,
+  recent_sales INTEGER,
+  used_recent INTEGER,
   UNIQUE(kind, item_no, color_id, cond, date)
 );
 
@@ -213,6 +217,9 @@ export async function initDb({ dataDir, codec } = {}) {
   const cols = (t) => (raw.exec(`PRAGMA table_info(${t})`)[0]?.values || []).map((r) => r[1]);
   if (!cols('storage_units').includes('strategy')) raw.run('ALTER TABLE storage_units ADD COLUMN strategy TEXT');
   if (!cols('items').includes('photo')) raw.run('ALTER TABLE items ADD COLUMN photo TEXT');
+  for (const [c, t] of [['six_avg', 'REAL'], ['recent_avg', 'REAL'], ['recent_sales', 'INTEGER'], ['used_recent', 'INTEGER']]) {
+    if (!cols('market_prices').includes(c)) raw.run(`ALTER TABLE market_prices ADD COLUMN ${c} ${t}`);
+  }
   flush();
   return dbFile;
 }

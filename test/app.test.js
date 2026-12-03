@@ -227,7 +227,10 @@ test('BrickLink catalog files can be added and take priority', async () => {
   const added = await call('/items', 'POST', { item_no: '3626cpb0300', color_id: 3, place: false });
   assert.equal(added.item.name, 'Minifigure, Head Glasses & Smile');
   await call('/catalog/bricklink', 'DELETE');
-  assert.equal(await call('/catalog/resolve?q=sw0001a'), null);
+  // Your files are gone; BrickLink's catalog built into the app answers again.
+  const builtIn = await call('/catalog/resolve?q=sw0001a');
+  assert.equal(builtIn.source, 'BrickLink');
+  assert.equal(builtIn.name, 'Battle Droid - Tan, Angled Arms, 1 x 2 Plate on Back');
 });
 
 test('mixed bins: pieces pile up, then get taken out into their own drawer', async () => {

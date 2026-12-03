@@ -595,6 +595,18 @@ async function openItem(id, onChanged) {
         try { const r = await fetch(`/api/items/${id}/photo`, { method: 'POST', body: fd }); if (!r.ok) throw new Error((await r.json()).error); toast('Photo saved.'); onChanged?.(); openItem(id, onChanged); } catch (er) { fail(er); }
       } })),
       item.photo ? h('button', { class: 'btn ghost', onclick: async () => { await api(`/items/${id}/photo`, { method: 'DELETE' }); toast('Photo removed.'); onChanged?.(); openItem(id, onChanged); } }, 'Remove my photo') : null,
+      h('button', { class: 'btn', onclick: async () => {
+        try {
+          const st = await api('/store');
+          const have = st.listings.find((x) => x.item.id === item.id);
+          if (have && have.active) return listingSheet(have.id, onChanged);
+          await api('/store/list', { method: 'POST', body: { item_ids: [item.id] } });
+          const l = (await api('/store')).listings.find((x) => x.item.id === item.id);
+          if (meta.keys.bricklink) await api('/store/refresh', { method: 'POST', body: { item_ids: [item.id] } }).catch(() => null);
+          toast('Listed for sale. It goes to BrickLink at the next sync.');
+          listingSheet(l.id, onChanged);
+        } catch (e) { fail(e); }
+      } }, 'Sell on BrickLink'),
       h('a', { class: 'btn ghost', href: `https://www.bricklink.com/v2/catalog/catalogitem.page?${blType}=${encodeURIComponent(blNo)}`, target: '_blank' }, 'Open on BrickLink')),
     putaway,
     valueBox,
@@ -1288,6 +1300,236 @@ async function orderSheet(id, done) {
     h('h3', { style: { margin: 0 } }, 'Print'), printBox,
     h('p', { class: 'small muted', style: { margin: 0 } }, 'The address label has your return address (Settings › Shipping), the address and a scannable tracking barcode. Buy postage from your carrier as usual.'),
     h('div', {}, h('button', { class: 'btn danger sm', onclick: async () => { if (!confirm('Delete this order? Your inventory is not changed.')) return; await api('/orders/' + id, { method: 'DELETE' }); closeSheet(); done?.(); } }, 'Delete order'))));
+}
+
+// ---------------------------------------------------------------- store
+const storeState = { filter: 'all' };
+const marketText = (l) => {
+  const m = l.market;
+  if (l.price_mode === 'manual' && !m) return h('span', { class: 'muted' }, '–');
+  if (!m) return h('span', { class: 'muted' }, 'Not checked yet');
+  if (m.status === 'wrong_color') return h('span', { class: 'chip warn', title: 'BrickLink doesn’t list this part in this color, so its prices are ignored.' }, 'Not made in this color?');
+  if (m.status === 'no_sales') return h('span', { class: 'chip', title: 'Nothing sold in this color and condition in the last 6 months, so there’s no average to use.' }, 'No sales in this color');
+  return h('div', {}, money(m.avg), h('div', { class: 'sub2' }, `${plural(m.sales, 'sale')}${m.ignored ? `, ${m.ignored} left out` : ''}`));
+};
+function storeStatus(l) {
+  if (l.sync_error) return h('span', { class: 'chip dmg', title: l.sync_error }, 'Didn’t go through');
+  if (l.hold?.reason === 'jump') return h('span', { class: 'chip flag' }, 'Price jumped');
+  if (l.hold?.reason === 'drop') return h('span', { class: 'chip warn' }, 'Big drop: confirm');
+  if (!l.active) return h('span', { class: 'chip' }, l.bl_inventory_id ? 'Will be removed' : 'Not for sale');
+  const op = l.change?.op;
+  if (op === 'create') return h('span', { class: 'chip status-paid' }, 'Will be added');
+  if (op === 'update') return h('span', { class: 'chip status-paid', title: l.change.why }, 'Will update');
+  if (op === 'delete') return h('span', { class: 'chip warn', title: l.change.why }, 'Will be removed');
+  if (op === 'skip') return h('span', { class: 'chip warn' }, 'Needs a price');
+  return l.bl_inventory_id ? h('span', { class: 'chip ok' }, 'In step') : h('span', { class: 'chip' }, '–');
+}
+
+views.store = async (root) => {
+  const st = storeState;
+  const head = h('div'); const statsEl = h('div'); const alertsEl = h('div'); const bar = h('div', { class: 'row', style: { margin: '6px 0 16px', justifyContent: 'space-between' } }); const list = h('div');
+  root.append(head, statsEl, alertsEl, bar, list);
+  async function busy(btn, text, fn) {
+    const old = btn.textContent; btn.disabled = true; btn.textContent = text;
+    try { await fn(); } catch (e) { fail(e); }
+    btn.disabled = false; btn.textContent = old;
+  }
+  async function render() {
+    const d = await api('/store' + (st.filter !== 'all' ? `?filter=${st.filter}` : ''));
+    const s = d.summary;
+    head.replaceChildren(viewHead('Store', 'Your BrickLink store, priced and kept in step from here. Prices follow the 6-month sold average, discounts are done here, and nothing changes on BrickLink until you’ve seen it.',
+      h('button', { class: 'btn', onclick: () => storeSettingsSheet(render) }, 'Pricing and discounts'),
+      h('button', { class: 'btn', disabled: !s.keys, onclick: (e) => busy(e.currentTarget, 'Checking prices', async () => {
+        const r = await api('/store/refresh', { method: 'POST', body: {} });
+        toast(r.stopped || `Checked ${plural(r.checked, 'price')}: ${r.repriced} changed${r.flagged.length ? `, ${plural(r.flagged.length, 'price jump')}` : ''}.`);
+        render();
+      }) }, 'Refresh prices'),
+      h('button', { class: 'btn primary', disabled: !s.keys, onclick: () => syncSheet(render) }, s.changes ? `Review ${plural(s.changes, 'change')}` : 'Check BrickLink')));
+    statsEl.replaceChildren(...[
+      !s.keys ? h('div', { class: 'callout', style: { marginBottom: '24px' } }, h('b', {}, 'Connect your BrickLink store'), h('p', { style: { margin: '6px 0 10px' } }, 'Add your four BrickLink API keys in Settings. Then BrickVault can get prices, read your store and send changes to it.'), h('a', { class: 'btn sm', href: '#/settings' }, 'Open Settings')) : null,
+      h('div', { class: 'stats' },
+        stat('For sale', plural(s.listed, 'lot'), `${s.pieces.toLocaleString()} pieces`),
+        stat('Store value', money(s.value, 2), 'at your prices'),
+        stat('On BrickLink', `${s.on_bricklink}`, s.last_push ? `last sent ${new Date(s.last_push).toLocaleString()}` : 'nothing sent yet'),
+        stat('Waiting to send', `${s.changes}`, s.attention ? `${s.attention} need a look` : 'all priced'),
+        stat('BrickLink API today', `${s.calls_today.toLocaleString()}`, `${s.calls_left.toLocaleString()} calls left`)),
+      h('p', { class: 'small muted', style: { margin: '-18px 0 22px' } }, s.last_refresh ? `Prices checked ${new Date(s.last_refresh).toLocaleString()}. ` : 'Prices haven’t been checked yet. ',
+        d.settings.auto_refresh ? 'They’re checked once a day while the app is open' : 'Daily checking is off',
+        d.settings.auto_refresh && d.settings.auto_push ? (s.synced_once ? ', and changes are sent to BrickLink after.' : '. After your first sync, changes are sent to BrickLink after each check.') : '.')].filter(Boolean));
+    const alerts = await api('/store/alerts');
+    alertsEl.replaceChildren(alerts.length ? section(`Price jumps (${alerts.length})`, h('p', { class: 'small muted', style: { marginTop: 0 } }, 'These went up a lot. Listed ones keep their old price until you choose, so they don’t sell cheap.'),
+      h('table', { class: 'list' }, h('tbody', {}, alerts.map((a) => h('tr', {},
+        h('td', {}, img(itemPic(a.item))),
+        h('td', {}, h('div', { class: 'itemno' }, a.item.name || a.item.item_no), h('div', { class: 'sub2' }, a.item.item_no)),
+        h('td', {}, h('div', {}, a.from != null ? `${money(a.from)} → ${money(a.to)}` : money(a.to), a.pct != null ? h('b', { style: { color: 'var(--green)', marginLeft: '6px' } }, `+${a.pct}%`) : null),
+          h('div', { class: 'sub2' }, a.cheapest_for_sale ? `Cheapest for sale now ${money(a.cheapest_for_sale)} (${plural(a.for_sale || 0, 'lot')})` : '6-month sold average')),
+        h('td', {}, a.listing_id ? h('div', { class: 'row', style: { gap: '6px', justifyContent: 'flex-end' } },
+          h('button', { class: 'btn sm primary', onclick: async () => { await api(`/store/listings/${a.listing_id}/hold`, { method: 'POST', body: { action: 'accept' } }); toast(`Priced at ${money(a.suggested)}.`); render(); } }, `Price at ${money(a.suggested)}`),
+          h('button', { class: 'btn sm ghost', onclick: async () => { await api(`/store/listings/${a.listing_id}/hold`, { method: 'POST', body: { action: 'keep' } }); render(); } }, `Keep ${money(a.price)}`))
+          : h('div', { class: 'row', style: { gap: '6px', justifyContent: 'flex-end' } },
+            h('button', { class: 'btn sm', onclick: async () => { await api('/store/list', { method: 'POST', body: { item_ids: [a.item.id], price_mode: 'manual', manual_price: a.suggested } }); await api(`/store/alerts/${a.item.id}`, { method: 'DELETE' }); toast(`Listed at ${money(a.suggested)}.`); render(); } }, `Sell at ${money(a.suggested)}`),
+            h('button', { class: 'btn sm ghost', onclick: async () => { await api(`/store/alerts/${a.item.id}`, { method: 'DELETE' }); render(); } }, 'Dismiss')))))))) : '');
+    const seg = (items, cur, onPick) => h('div', { class: 'seg', role: 'radiogroup' }, items.map(([v, l]) => h('button', { class: cur === v ? 'on' : '', onclick: () => onPick(v) }, l)));
+    bar.replaceChildren(...[seg([['all', 'All'], ['attention', 'Needs a look'], ['changes', 'Waiting to send'], ['off', 'Not for sale']], st.filter, (v) => { st.filter = v; render(); }),
+      s.unlisted ? h('button', { class: 'btn', onclick: () => listDialog(s.unlisted, render) }, `List pieces (${s.unlisted.toLocaleString()} not listed)`) : null].filter(Boolean));
+    if (!d.listings.length) {
+      list.replaceChildren(h('div', { class: 'empty' }, st.filter === 'all'
+        ? [h('h2', {}, 'Nothing for sale yet'), h('p', {}, 'List pieces from your inventory, or bring in what’s already in your BrickLink store with Check BrickLink. Each lot gets the 6-month sold average for its exact color and condition, and your discounts.'),
+          s.unlisted ? h('button', { class: 'btn primary', onclick: () => listDialog(s.unlisted, render) }, 'List pieces') : h('a', { class: 'btn primary', href: '#/scan' }, 'Add pieces first')]
+        : [h('h2', {}, 'Nothing here'), h('p', {}, 'Every lot is priced and in step with BrickLink.')]));
+      return;
+    }
+    list.replaceChildren(h('table', { class: 'list store' },
+      h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Piece'), h('th', { class: 'num' }, 'For sale'), h('th', {}, '6-month average'), h('th', { class: 'num' }, 'Your price'), h('th', {}, 'On BrickLink'), h('th', {}, ''))),
+      h('tbody', {}, d.listings.map((l) => h('tr', { class: 'click' + (l.active ? '' : ' off'), tabindex: 0, onclick: () => listingSheet(l.id, render), onkeydown: (e) => { if (e.key === 'Enter') listingSheet(l.id, render); } },
+        h('td', {}, img(itemPic(l.item))),
+        h('td', {}, h('div', { class: 'itemno' }, l.item.name || l.item.item_no),
+          h('div', { class: 'sub2 row', style: { gap: '7px' } }, `${l.item.kind === 'part' ? '' : kindLabel[l.item.kind] + ' '}${l.item.item_no}`, l.item.color_name ? h('span', { class: 'row', style: { gap: '5px', flexWrap: 'nowrap' } }, swatch(l.item), l.item.color_name) : null, h('span', {}, condText(l.item.condition)), l.item.damaged ? h('span', { class: 'chip dmg' }, 'Damaged') : null)),
+        h('td', { class: 'num' }, `${l.want.qty}`, l.keep_qty ? h('div', { class: 'sub2' }, `${l.keep_qty} kept`) : null),
+        h('td', {}, marketText(l)),
+        h('td', { class: 'num' }, l.price != null ? h('b', {}, money(l.price)) : h('span', { class: 'muted' }, '–'), h('div', { class: 'sub2' }, l.price_mode === 'manual' ? 'your price' : (l.price_note?.steps?.length > 1 ? l.price_note.steps.slice(1).map((x) => x[0].replace(/ \(.*\)/, '')).join(', ') : ''))),
+        h('td', {}, l.bl_inventory_id ? h('div', {}, `${l.bl_qty} at ${money(l.bl_price)}`) : h('span', { class: 'muted' }, 'Not yet')),
+        h('td', {}, storeStatus(l)))))));
+  }
+  await render();
+};
+
+function listDialog(unlisted, done) {
+  const v = { kinds: ['part', 'minifig', 'set'], price_mode: 'auto' };
+  const box = (k, label) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: true, onchange: (e) => { v.kinds = e.target.checked ? [...v.kinds, k] : v.kinds.filter((x) => x !== k); } }), label);
+  dialog('List pieces for sale', h('div', { class: 'col' },
+    h('p', { style: { margin: 0 } }, `${unlisted.toLocaleString()} lots in your inventory aren’t listed yet. List them all, or open a piece in Inventory to list just that one.`),
+    h('div', { class: 'row' }, box('part', 'Parts'), box('minifig', 'Minifigs'), box('set', 'Sets')),
+    fld('Price', h('select', { onchange: (e) => { v.price_mode = e.target.value; } }, h('option', { value: 'auto' }, '6-month sold average, with my discounts'), h('option', { value: 'manual' }, 'I’ll set each price'))),
+    h('p', { class: 'small muted', style: { margin: 0 } }, 'Nothing goes to BrickLink yet: you review the changes first.')),
+  (d) => h('button', { class: 'btn primary', onclick: async () => {
+    try { const r = await api('/store/list', { method: 'POST', body: { all_unlisted: true, kinds: v.kinds, price_mode: v.price_mode } }); d.close(); toast(`Listed ${plural(r.listed, 'lot')}. Refresh prices to price them.`); done(); } catch (e) { fail(e); }
+  } }, 'List them'));
+}
+
+async function listingSheet(id, done) {
+  openSheet(spinner());
+  const l = await api(`/store/listings/${id}`);
+  const reopen = () => { done?.(); listingSheet(id, done); };
+  const put = async (body) => { try { await api(`/store/listings/${id}`, { method: 'PUT', body }); reopen(); } catch (e) { fail(e); } };
+  const history = await api(`/store/market/${l.item.id}`).catch(() => []);
+  const ok = history.filter((m) => m.status === 'ok' && m.avg);
+  let manual = l.manual_price ?? l.price ?? '';
+  const note = l.price_note || {};
+  openSheet(h('div', { class: 'col', style: { gap: '18px' } },
+    h('div', { class: 'row', style: { gap: '16px', flexWrap: 'nowrap', alignItems: 'flex-start' } }, img(itemPic(l.item), 'thumb photo'),
+      h('div', {}, h('h2', { style: { margin: 0 } }, l.item.name || l.item.item_no),
+        h('div', { class: 'muted small' }, [l.item.item_no, l.item.color_name, condText(l.item.condition), l.location].filter(Boolean).join(', ')),
+        h('div', { style: { marginTop: '8px' } }, storeStatus(l)))),
+    l.hold ? h('div', { class: 'callout col', style: { gap: '8px' } },
+      h('b', {}, l.hold.reason === 'jump' ? 'This one’s price jumped' : 'The new price is a lot lower'),
+      h('p', { style: { margin: 0 } }, l.hold.reason === 'jump' ? `${l.flag?.why || ''}. It stays at ${money(l.price)} until you choose.` : `The 6-month average would take it from ${money(l.hold.from)} to ${money(l.hold.to)}. It stays at ${money(l.price)} until you choose.`),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn sm primary', onclick: async () => { await api(`/store/listings/${id}/hold`, { method: 'POST', body: { action: 'accept' } }); reopen(); } }, l.hold.reason === 'jump' ? `Price at ${money(l.flag?.suggested)}` : `Lower to ${money(l.hold.to)}`),
+        h('button', { class: 'btn sm ghost', onclick: async () => { await api(`/store/listings/${id}/hold`, { method: 'POST', body: { action: 'keep' } }); reopen(); } }, `Keep ${money(l.price)}`))) : null,
+    l.sync_error ? h('div', { class: 'callout' }, h('b', {}, 'BrickLink didn’t take the last change'), h('p', { style: { margin: '6px 0 0' } }, l.sync_error)) : null,
+    h('div', {},
+      h('h3', {}, 'Price'),
+      h('div', { class: 'seg', role: 'radiogroup', style: { marginBottom: '12px' } },
+        h('button', { class: l.price_mode === 'auto' ? 'on' : '', onclick: () => put({ price_mode: 'auto' }) }, '6-month average'),
+        h('button', { class: l.price_mode === 'manual' ? 'on' : '', onclick: () => put({ manual_price: manual || l.price || 0 }) }, 'My price')),
+      l.price_mode === 'manual' ? h('div', { class: 'row' }, h('input', { type: 'number', step: '0.001', min: 0, value: manual, style: { maxWidth: '140px' }, 'aria-label': 'Your price', oninput: (e) => { manual = e.target.value; } }),
+        h('button', { class: 'btn sm', onclick: () => put({ manual_price: manual }) }, 'Save price')) : null,
+      note.note ? h('p', { class: 'small', style: { color: 'var(--red)' } }, note.note) : null,
+      note.steps?.length ? h('table', { class: 'list steps' }, h('tbody', {}, note.steps.map(([label, v], i) => h('tr', {}, h('td', {}, label), h('td', { class: 'num' }, i === note.steps.length - 1 ? h('b', {}, money(v)) : money(v)))))) : null,
+      note.computed != null && note.computed !== l.price ? h('p', { class: 'small muted' }, `Worked out: ${money(note.computed)}. Listed at ${money(l.price)} while it waits for you.`) : null),
+    ok.length > 1 ? h('div', {}, h('h3', {}, '6-month average over time'), lineChart([{ name: '6-month sold average', color: VALUE, points: ok.map((m) => ({ x: m.date, y: m.avg })) }, ...(ok.some((m) => m.stock_min) ? [{ name: 'Cheapest for sale', color: PAID, points: ok.filter((m) => m.stock_min).map((m) => ({ x: m.date, y: m.stock_min })) }] : [])], { height: 180 })) : null,
+    h('div', {},
+      h('h3', {}, 'Quantity'),
+      h('p', { class: 'small muted', style: { marginTop: 0 } }, `You have ${l.item.qty}. ${l.want.qty} for sale${l.keep_qty ? `, ${l.keep_qty} kept for yourself` : ''}. Pieces in sales that haven’t shipped are taken off BrickLink.`),
+      h('div', { class: 'row' }, fld('Keep for myself', h('input', { type: 'number', min: 0, value: l.keep_qty || 0, style: { maxWidth: '100px' }, onchange: (e) => put({ keep_qty: e.target.value }) })))),
+    h('div', {},
+      h('h3', {}, 'On BrickLink'),
+      l.bl_inventory_id ? h('p', { style: { margin: 0 } }, `Lot ${l.bl_inventory_id}: ${l.bl_qty} at ${money(l.bl_price)}.`) : h('p', { class: 'muted', style: { margin: 0 } }, 'Not on BrickLink yet.'),
+      l.change && l.change.op !== 'skip' ? h('p', { class: 'small' }, `Next sync: ${l.change.why}.`) : null,
+      h('p', { class: 'small muted' }, `Buyers see: “${l.want.description || 'no description'}”. Your private note on BrickLink: “${l.want.remarks}”. The BV# number keeps the lot linked to this piece.`)),
+    h('div', { class: 'row' },
+      l.active ? h('button', { class: 'btn ghost', style: { color: 'var(--red)' }, onclick: () => put({ active: false }) }, l.bl_inventory_id ? 'Stop selling (removes it from BrickLink at the next sync)' : 'Stop selling')
+        : h('button', { class: 'btn primary', onclick: () => put({ active: true }) }, 'Sell it again'),
+      h('button', { class: 'btn ghost', onclick: () => openItem(l.item.id, done) }, 'Open the piece'))));
+}
+
+async function syncSheet(done) {
+  openSheet(spinner('Reading your BrickLink store'));
+  let pull = null;
+  try { pull = await api('/store/pull', { method: 'POST' }); } catch (e) { openSheet(h('div', { class: 'col' }, h('h2', {}, 'Couldn’t read your BrickLink store'), h('p', {}, e.message))); return; }
+  const pv = await api('/store/preview');
+  done?.();
+  const group = (op, title) => {
+    const ops = pv.ops.filter((o) => o.op === op);
+    return ops.length ? h('div', {}, title ? h('h3', {}, `${title} (${ops.length})`) : null, h('table', { class: 'list' }, h('tbody', {}, ops.slice(0, 200).map((o) => h('tr', {},
+      h('td', {}, img(itemPic(o.item))), h('td', {}, h('div', { class: 'itemno' }, o.item.name || o.item.item_no), h('div', { class: 'sub2' }, [o.item.item_no, o.item.color_name, condText(o.item.condition)].filter(Boolean).join(', '))),
+      h('td', { class: 'small', style: { maxWidth: '220px' } }, o.op === 'create' ? `${o.want.qty} at ${money(o.want.price)}` : o.op === 'update' ? o.why.replace(/price ([\d.–]+) → ([\d.]+)/, (_, a, b) => `price ${a === '–' ? '–' : money(Number(a))} → ${money(Number(b))}`) : o.why))))), ops.length > 200 ? h('p', { class: 'small muted' }, `And ${ops.length - 200} more.`) : null) : null;
+  };
+  const sendable = pv.create + pv.update + pv.delete;
+  const only = pv.only_on_bricklink || [];
+  openSheet(h('div', { class: 'col', style: { gap: '18px' } },
+    h('h2', { style: { margin: 0 } }, 'Send changes to BrickLink'),
+    h('p', { class: 'muted', style: { margin: 0 } }, `Read ${plural(pull.lots, 'lot')} from your store just now. ${sendable ? `${plural(sendable, 'change')} to send, one lot at a time. This uses about ${sendable} of your ${pv.calls_left.toLocaleString()} BrickLink API calls left today.` : 'Your store and BrickVault match.'}`),
+    sendable ? h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: async (e) => {
+      const b = e.currentTarget; b.disabled = true; b.textContent = 'Sending';
+      try {
+        const r = await api('/store/push', { method: 'POST', body: {} });
+        toast(`BrickLink: ${r.created} added, ${r.updated} updated, ${r.deleted} removed${r.failed.length ? `, ${r.failed.length} didn’t go through` : ''}.`, r.failed.length > 0);
+        if (r.stopped) toast(r.stopped, true);
+        done?.(); syncSheet(done);
+      } catch (er) { fail(er); b.disabled = false; b.textContent = `Send ${plural(sendable, 'change')}`; }
+    } }, `Send ${plural(sendable, 'change')}`)) : null,
+    group('create', 'Add to BrickLink'), group('update', 'Update'), group('delete', 'Remove from BrickLink'),
+    pv.skip ? h('div', {}, h('h3', {}, `Not sent: no price (${pv.skip})`), h('p', { class: 'small muted', style: { marginTop: 0 } }, 'No sales in that color, or a color the part was never made in. Set a price on each to sell it.'), group('skip', null)) : null,
+    only.length ? h('div', {}, h('h3', {}, `Only on BrickLink (${only.length})`),
+      h('p', { class: 'small muted', style: { marginTop: 0 } }, 'Lots in your store that aren’t in BrickVault. Bring them in to keep them in step; each gets a drawer like anything you add. Duplicates are a second lot for a piece that already has one: remove those on BrickLink.'),
+      h('table', { class: 'list' }, h('tbody', {}, only.slice(0, 200).map((o) => h('tr', {},
+        h('td', {}, img(`https://img.bricklink.com/ItemImage/${{ PART: 'PN', MINIFIG: 'MN', SET: 'SN' }[o.type] || 'PN'}/${o.type === 'PART' ? o.color_id : 0}/${o.no}.png`)),
+        h('td', {}, h('div', { class: 'itemno' }, o.name || o.no), h('div', { class: 'sub2' }, [o.no, o.color_name, o.new_or_used === 'N' ? 'New' : 'Used'].filter(Boolean).join(', '))),
+        h('td', { class: 'num' }, `${o.qty} at ${money(o.price)}`),
+        h('td', {}, o.duplicate ? h('span', { class: 'chip warn' }, 'Duplicate') : null))))),
+      only.some((o) => !o.duplicate) ? h('button', { class: 'btn', style: { marginTop: '10px' }, onclick: async (e) => {
+        const b = e.currentTarget; b.disabled = true;
+        try { const r = await api('/store/import', { method: 'POST', body: { inventory_ids: only.filter((o) => !o.duplicate).map((o) => o.inventory_id) } }); await loadStorage(); toast(`Brought in ${plural(r.added.length, 'lot')}.`); done?.(); syncSheet(done); } catch (er) { fail(er); b.disabled = false; }
+      } }, `Bring in ${plural(only.filter((o) => !o.duplicate).length, 'lot')}`) : null) : null));
+}
+
+function storeSettingsSheet(done) {
+  openSheet(spinner());
+  api('/store').then(({ settings: s0 }) => {
+    const s = structuredClone(s0);
+    const num = (k, extra = {}) => h('input', { type: 'number', value: s[k] ?? '', style: { maxWidth: '110px' }, ...extra, oninput: (e) => { s[k] = e.target.value; } });
+    const chk = (k, label) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!s[k], onchange: (e) => { s[k] = e.target.checked; } }), label);
+    const kinds = (k) => h('div', { class: 'row' }, [['part', 'Parts'], ['minifig', 'Minifigs'], ['set', 'Sets']].map(([v, label]) => h('label', { class: 'check' },
+      h('input', { type: 'checkbox', checked: s[k].includes(v), onchange: (e) => { s[k] = e.target.checked ? [...s[k], v] : s[k].filter((x) => x !== v); } }), label)));
+    const conds = Object.entries(meta.conditions || {}).map(([c, label]) => fld(label, h('input', { type: 'number', min: 0, max: 95, value: s.condition_discounts[c] || 0, oninput: (e) => { s.condition_discounts[c] = Number(e.target.value) || 0; } })));
+    openSheet(h('div', { class: 'col', style: { gap: '22px' } },
+      h('h2', { style: { margin: 0 } }, 'Pricing and discounts'),
+      h('p', { class: 'muted', style: { margin: 0 } }, 'Every discount is worked out here and sent to BrickLink as the lot’s price. BrickLink’s own store sale stays at 0, so what buyers see always matches.'),
+      h('div', { class: 'col' }, h('h3', { style: { margin: 0 } }, '6-month sold average'),
+        fld('Count each sale', h('select', { onchange: (e) => { s.basis = e.target.value; } }, h('option', { value: 'avg', selected: s.basis === 'avg' }, 'Once, whatever its size'), h('option', { value: 'qty_avg', selected: s.basis === 'qty_avg' }, 'By how many pieces it had'))),
+        chk('ignore_outliers', 'Leave out sales far from the rest (one odd sale can skew the average)'),
+        h('div', { class: 'row' }, fld('Raise or lower every auto price by (%)', num('adjust_pct', { step: 1, min: -90, max: 500 }))),
+        h('p', { class: 'small muted', style: { margin: 0 } }, 'Colors with no sales in 6 months, and colors a part was never made in, are ignored: those lots keep their price and show under Needs a look.')),
+      h('div', { class: 'col' }, h('h3', { style: { margin: 0 } }, 'Condition discounts (%)'), h('div', { class: 'grid3' }, conds),
+        chk('damaged_discount', 'Take off the damage discount for damaged pieces (set in Settings)'), chk('list_damaged', 'List damaged pieces when listing everything')),
+      h('div', { class: 'col' }, h('h3', { style: { margin: 0 } }, 'Store sale'),
+        h('div', { class: 'row' }, fld('Discount (%)', num('sale_pct', { min: 0, max: 95, step: 1 })), fld('Ends', h('input', { type: 'date', value: s.sale_ends || '', oninput: (e) => { s.sale_ends = e.target.value || null; } }))),
+        h('div', {}, h('div', { class: 'small', style: { marginBottom: '6px' } }, 'On'), kinds('sale_kinds')),
+        h('div', { class: 'row' }, fld('Lowest price', num('min_price', { step: 0.001, min: 0 })))),
+      h('div', { class: 'col' }, h('h3', { style: { margin: 0 } }, 'Price jumps'),
+        h('div', { class: 'row' }, fld('Flag when the price rises by (%)', num('jump_pct', { min: 5, max: 500 }))),
+        h('div', {}, h('div', { class: 'small', style: { marginBottom: '6px' } }, 'Watch'), kinds('jump_kinds')),
+        h('div', { class: 'row' }, fld('Ask me before a price drops by more than (%)', num('max_drop_pct', { min: 5, max: 95 })))),
+      h('div', { class: 'col' }, h('h3', { style: { margin: 0 } }, 'Every day'),
+        chk('auto_refresh', 'Check prices once a day while the app is open'),
+        chk('auto_push', 'Then send changes to BrickLink (starts after your first sync)'),
+        h('div', { class: 'row' }, fld('BrickLink API calls a day, at most', num('daily_budget', { min: 100, max: 5000, step: 100 })))),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: async () => {
+        try { await api('/store/settings', { method: 'PUT', body: s }); toast('Saved. Prices are worked out again.'); closeSheet(); done?.(); } catch (e) { fail(e); }
+      } }, 'Save'))));
+  }).catch(fail);
 }
 
 views.wishlist = async (root) => {

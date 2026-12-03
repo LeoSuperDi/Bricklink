@@ -361,6 +361,8 @@ function changeFor(l, item, want) {
     return { op: 'delete', why: !l.active ? 'Taken out of the store' : want.qty <= 0 && item.qty > 0 ? 'All of them are in open orders or kept back' : 'None left' };
   }
   if (want.price == null) return { op: 'skip', why: 'No price yet' };
+  // A minifig whose price jumped isn't put up for sale until you've chosen its price.
+  if (!l.bl_inventory_id && l.hold && JSON.parse(l.hold).reason === 'jump') return { op: 'skip', why: 'Price jumped: choose its price first' };
   if (!l.bl_inventory_id) return { op: 'create', why: `New: ${want.qty} at ${want.price}` };
   const diff = [];
   if (l.bl_qty !== want.qty) diff.push(`quantity ${l.bl_qty} → ${want.qty}`);

@@ -232,6 +232,7 @@ test('a minifig whose price jumps is flagged and held at its old price', async (
   assert.equal(l.price, 10, 'held at the old price until you decide');
   assert.equal(l.hold.reason, 'jump');
   assert.equal(l.flag.suggested, 17.46);
+  assert.equal(l.change.op, 'skip', 'not put up for sale until you choose its price');
   const alerts = await call('/store/alerts');
   assert.equal(alerts[0].item.item_no, 'sw0002');
   await call(`/store/listings/${l.id}/hold`, 'POST', { action: 'accept' });

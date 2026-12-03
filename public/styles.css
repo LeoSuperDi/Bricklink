@@ -394,3 +394,11 @@ img.thumb.photo { border: 2px solid var(--yellow); }
 .order-lines .itemno { line-height: 1.3; }
 .order-lines td:first-child, .order-lines td:last-child { width: 1%; white-space: nowrap; }
 .order-lines td.where { width: 34%; }
+.chip.flag { background: #e8f3ec; color: var(--green); }
+.list.store tr.off td { opacity: .55; }
+.list.store td.num b { font-size: 15px; }
+.list.steps { width: 100%; max-width: 460px; }
+.list.steps td { padding: 7px 0; font-size: 14px; }
+.list.steps td.num { padding-left: 24px; white-space: nowrap; }
+.list.steps tr:last-child td { border-top: 1.5px solid var(--ink); }
+.list.store .chip { white-space: nowrap; }

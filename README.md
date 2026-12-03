@@ -114,6 +114,18 @@ The **Orders** tab keeps track of what you sell and what you buy.
 - **Labels**: print an address label with your return address (Settings › Shipping), the buyer's name and address, and a scannable barcode of the tracking number. Sizes: 4 × 6 in thermal label, US Letter, A4, or Avery 5163. You can also print a packing slip with pictures and the drawer each piece comes from. These are address labels, not postage: buy postage from your carrier as usual.
 - **BrickLink**: with BrickLink keys, **Get BrickLink orders** brings in your BrickLink orders and matches each piece to your inventory. Changing a BrickLink order's status or tracking number in BrickVault also updates it on BrickLink.
 
+## Your BrickLink store
+
+The **Store** tab runs your BrickLink store from BrickVault. Add your four BrickLink API keys in Settings first.
+
+- **List pieces** from your inventory: everything at once, or one piece from Inventory with **Sell on BrickLink**. Lots already in your BrickLink store are matched to your pieces, and the ones BrickVault doesn't have can be brought in.
+- **Prices follow the 6-month sold average** for that exact part, color and condition, from BrickLink's price guide. You can count each sale once (the default) or weight sales by how many pieces they had. A single sale far from the rest is left out, so one odd sale can't skew the price. You can still set your own price on any lot.
+- **Colors that never sold are ignored.** If nothing sold in that color and condition in the last 6 months, or the part was never made in that color, its price data isn't used. The lot keeps its price and shows under **Needs a look**.
+- **Discounts are done in BrickVault**, not on BrickLink: a + or − on all auto prices, a discount per condition (Good, Fair, Poor…), the damage discount for damaged pieces, and a store sale with an end date. The result is sent to BrickLink as the lot's price, and BrickLink's own store sale is set back to 0. Each lot shows how its price was worked out.
+- **Price jumps:** minifigs (or parts and sets, if you choose) are flagged when their 6-month average rises by 20% or more, or when even the cheapest one for sale is well above what they sold for. A listed one keeps its old price, and a new one isn't put up for sale, until you choose its price. A big price drop waits for you too.
+- **Sync:** **Review changes** reads your store, then shows every lot that would be added, updated or removed before anything is sent. Changes go one lot at a time, with the quantity sent as a difference, the way BrickLink expects. Pieces in sales that haven't shipped are taken off BrickLink, and new BrickLink orders are fetched before every sync so their pieces aren't put back up for sale. Each lot carries its drawer and a "BV#" number in BrickLink's private remarks, so a sync that's cut off never makes a lot twice, and duplicate lots are pointed out.
+- **Every day** while the app is open, prices are checked and, after your first sync, changes are sent to BrickLink. BrickVault counts its BrickLink API calls and stops before the daily limit (BrickLink allows 5,000 a day).
+
 ## Other features
 
 - **Set Lookup**: value new and used, retail price, how it compares to retail, 12-month growth, retirement status, 2- and 5-year forecasts, price history, and whether you already own it.

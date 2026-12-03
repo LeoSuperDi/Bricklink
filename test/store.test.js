@@ -1,0 +1,257 @@
+// The BrickLink store: pricing, in-app discounts, price jumps and sync, against a fake BrickLink API.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'brickvault-store-'));
+let base; let close; let bl; let dbm;
+
+// ---------------------------------------------------------------- fake BrickLink
+const lots = new Map();
+let nextLot = 500;
+const known = { 3001: [5, 11, 1], 3023: [11, 86] };
+const market = {}; // "TYPE/no/color/cond/guide" -> { prices: [[qty, price]...] }
+const puts = [];
+let dropNextCreate = false;
+let rejectNumericQty = false;
+const setMarket = (type, no, color, cond, guide, prices) => { market[[type, no, color, cond, guide].join('/')] = prices; };
+
+function guide(type, no, color, cond, kind) {
+  const p = market[[type, no, color ?? -1, cond, kind].join('/')] || [];
+  const prices = p.map(([, x]) => x);
+  const units = p.reduce((n, [q]) => n + q, 0);
+  return {
+    item: { no, type }, new_or_used: cond, currency_code: 'USD',
+    min_price: prices.length ? String(Math.min(...prices)) : '0.0000', max_price: prices.length ? String(Math.max(...prices)) : '0.0000',
+    avg_price: prices.length ? String(prices.reduce((a, b) => a + b, 0) / prices.length) : '0.0000',
+    qty_avg_price: units ? String(p.reduce((n, [q, x]) => n + q * x, 0) / units) : '0.0000',
+    unit_quantity: p.length, total_quantity: units,
+    price_detail: p.map(([q, x]) => (kind === 'sold' ? { quantity: q, unit_price: String(x), date_ordered: '2026-11-01T00:00:00.000Z' } : { quantity: q, unit_price: String(x), shipping_available: true })),
+  };
+}
+
+before(async () => {
+  bl = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const u = new URL(req.url, 'http://x');
+      const p = u.pathname.replace(/^\/api\/store\/v1/, '');
+      const ok = (data) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ meta: { code: 200, message: 'OK', description: 'OK' }, data })); };
+      const bad = (code, message) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ meta: { code, message, description: message } })); };
+      if (!/^OAuth /.test(req.headers.authorization || '')) return bad(401, 'BAD_OAUTH_REQUEST');
+      let m;
+      if ((m = /^\/items\/PART\/([^/]+)\/colors$/.exec(p))) return ok((known[m[1]] || []).map((id) => ({ color_id: id, quantity: 1 })));
+      if ((m = /^\/items\/([A-Z]+)\/([^/]+)\/price$/.exec(p))) {
+        const color = u.searchParams.get('color_id');
+        return ok(guide(m[1], decodeURIComponent(m[2]), color == null ? -1 : Number(color), u.searchParams.get('new_or_used'), u.searchParams.get('guide_type')));
+      }
+      if (p === '/orders') return ok([]);
+      if (p === '/inventories' && req.method === 'GET') return ok([...lots.values()]);
+      if (p === '/inventories' && req.method === 'POST') {
+        const lot = { ...JSON.parse(body), inventory_id: nextLot++ };
+        lots.set(lot.inventory_id, lot);
+        if (dropNextCreate) { dropNextCreate = false; return req.socket.destroy(); }
+        return ok(lot);
+      }
+      if ((m = /^\/inventories\/(\d+)$/.exec(p))) {
+        const lot = lots.get(Number(m[1]));
+        if (!lot) return bad(404, 'RESOURCE_NOT_FOUND');
+        if (req.method === 'DELETE') { lots.delete(lot.inventory_id); return ok(null); }
+        const ch = JSON.parse(body);
+        puts.push({ id: lot.inventory_id, ...ch });
+        if (ch.quantity !== undefined) {
+          if (rejectNumericQty && typeof ch.quantity === 'number') return bad(400, 'PARAMETER_MISSING_OR_INVALID');
+          const q = lot.quantity + Number(ch.quantity);
+          if (q <= 0) return bad(400, 'PARAMETER_MISSING_OR_INVALID');
+          lot.quantity = q;
+        }
+        for (const k of ['unit_price', 'description', 'remarks', 'sale_rate']) if (ch[k] !== undefined) lot[k] = ch[k];
+        return ok(lot);
+      }
+      return bad(404, 'NOT_FOUND ' + p);
+    });
+  }).listen(0);
+  await new Promise((r) => bl.once('listening', r));
+  process.env.BRICKLINK_API_BASE = `http://127.0.0.1:${bl.address().port}/api/store/v1`;
+  process.env.BRICKVAULT_NO_SCHEDULER = '1';
+  const { startServer } = await import('../src/server.js');
+  dbm = await import('../src/db.js');
+  const s = await startServer({ port: 0, dataDir });
+  base = s.url + '/api'; close = s.close;
+  await call('/settings', 'PUT', { bricklink_consumer_key: 'ck', bricklink_consumer_secret: 'cs', bricklink_token: 'tk', bricklink_token_secret: 'ts', auto_value: false });
+  await call('/storage/bulk', 'POST', { name: 'Shop', rows: 2, cols: 4 });
+});
+
+after(() => { close?.(); bl?.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+
+const call = async (p, method = 'GET', body) => {
+  const r = await fetch(base + p, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error);
+  return j;
+};
+const add = async (b) => (await call('/items', 'POST', b)).item;
+const listingFor = async (itemId) => (await call('/store')).listings.find((l) => l.item.id === itemId);
+
+test('prices are the 6-month sold average, leaving out an odd sale, then BrickVault discounts', async () => {
+  setMarket('PART', '3001', 5, 'U', 'sold', [[10, 0.10], [4, 0.12], [2, 0.11], [6, 0.09], [1, 5.00]]);
+  const brick = await add({ item_no: '3001', color_id: 5, qty: 20, condition: 'used' });
+  await call('/store/list', 'POST', { item_ids: [brick.id] });
+  const r = await call('/store/refresh', 'POST', {});
+  assert.equal(r.checked, 1);
+  let l = await listingFor(brick.id);
+  assert.equal(l.market.status, 'ok');
+  assert.equal(l.market.ignored, 1, 'the 5.00 sale is left out');
+  assert.equal(l.price, 0.105);
+  // A store sale is done in BrickVault.
+  await call('/store/settings', 'PUT', { sale_pct: 20 });
+  l = await listingFor(brick.id);
+  assert.equal(l.price, 0.084);
+  assert.match(l.price_note.steps.map((s) => s[0]).join(' | '), /Store sale −20%/);
+  await call('/store/settings', 'PUT', { sale_pct: 0 });
+});
+
+test('a color with no sales, or one the part was never made in, is ignored', async () => {
+  const wrong = await add({ item_no: '3001', color_id: 86, qty: 3 });
+  const unsold = await add({ item_no: '3023', color_id: 86, qty: 3 });
+  await call('/store/list', 'POST', { item_ids: [wrong.id, unsold.id] });
+  const r = await call('/store/refresh', 'POST', {});
+  assert.equal(r.wrong_color, 1);
+  assert.equal(r.no_sales, 1);
+  const a = await listingFor(wrong.id);
+  const b = await listingFor(unsold.id);
+  assert.equal(a.price, null);
+  assert.match(a.price_note.note, /doesn’t list this part in this color/);
+  assert.match(b.price_note.note, /No sales in this color/);
+  assert.equal(a.change.op, 'skip');
+  // Setting your own price lists it anyway.
+  await call(`/store/listings/${b.id}`, 'PUT', { manual_price: 0.25 });
+  assert.equal((await listingFor(unsold.id)).price, 0.25);
+  await call(`/store/listings/${a.id}`, 'PUT', { active: false });
+});
+
+test('sync creates lots once, with BrickLink’s own sale at 0, then sends quantity changes as differences', async () => {
+  let pv = await call('/store/preview');
+  assert.equal(pv.create, 2);
+  const r = await call('/store/push', 'POST', {});
+  assert.equal(r.created, 2);
+  assert.equal(r.failed.length, 0);
+  assert.equal(lots.size, 2);
+  for (const lot of lots.values()) {
+    assert.equal(lot.sale_rate, 0);
+    assert.equal(typeof lot.unit_price, 'string');
+    assert.match(lot.remarks, /^Shop › Drawer [A-Z]?\d BV#\d+$/);
+  }
+  pv = await call('/store/preview');
+  assert.equal(pv.ops.filter((o) => o.op !== 'skip').length, 0, 'nothing left to change');
+
+  // More of the same piece merges into the lot: BrickLink gets +5.
+  const brick = (await call('/store')).listings.find((l) => l.item.item_no === '3001' && l.item.color_id === 5);
+  await add({ item_no: '3001', color_id: 5, qty: 5, condition: 'used' });
+  await call('/store/push', 'POST', {});
+  assert.deepEqual(puts.at(-1), { id: brick.bl_inventory_id, quantity: 5 });
+  assert.equal(lots.get(brick.bl_inventory_id).quantity, 25);
+
+  // A sale that hasn't shipped takes its pieces off BrickLink: −2.
+  const o = await call('/orders', 'POST', { direction: 'sale', name: 'Buyer' });
+  await call(`/orders/${o.id}/items`, 'POST', { item_id: brick.item.id, qty: 2 });
+  await call('/store/push', 'POST', {});
+  assert.equal(lots.get(brick.bl_inventory_id).quantity, 23);
+
+  // If BrickLink only takes "+3" as text, the update is sent again that way.
+  rejectNumericQty = true;
+  await add({ item_no: '3001', color_id: 5, qty: 3, condition: 'used' });
+  const out = await call('/store/push', 'POST', {});
+  rejectNumericQty = false;
+  assert.equal(out.failed.length, 0);
+  assert.equal(puts.at(-1).quantity, '+3');
+  assert.equal(lots.get(brick.bl_inventory_id).quantity, 26);
+});
+
+test('a sale switched on at BrickLink is undone, since discounts are done in BrickVault', async () => {
+  const lot = [...lots.values()].find((x) => x.item.no === '3001');
+  lot.sale_rate = 15;
+  const pv = (await call('/store/pull', 'POST', {}), await call('/store/preview'));
+  const op = pv.ops.find((o) => o.bl.id === lot.inventory_id);
+  assert.match(op.why, /BrickLink sale 15% → 0/);
+  await call('/store/push', 'POST', {});
+  assert.equal(lots.get(lot.inventory_id).sale_rate, 0);
+});
+
+test('a lot whose answer got lost is found by its BV# note, not made twice', async () => {
+  setMarket('PART', '3001', 11, 'U', 'sold', [[3, 0.2], [3, 0.2]]);
+  const black = await add({ item_no: '3001', color_id: 11, qty: 4 });
+  await call('/store/list', 'POST', { item_ids: [black.id] });
+  await call('/store/refresh', 'POST', {});
+  dropNextCreate = true;
+  const first = await call('/store/push', 'POST', {});
+  assert.equal(first.failed.length, 1);
+  const before = lots.size;
+  const second = await call('/store/push', 'POST', {});
+  assert.equal(second.created, 0);
+  assert.equal(lots.size, before, 'no duplicate lot');
+  assert.ok((await listingFor(black.id)).bl_inventory_id);
+});
+
+test('lots only on BrickLink can be brought in, and duplicates are shown', async () => {
+  lots.set(900, { inventory_id: 900, item: { no: '3023', type: 'PART', name: 'Plate 1 x 2' }, color_id: 11, color_name: 'Black', quantity: 12, new_or_used: 'U', unit_price: '0.0300', remarks: '', description: '', sale_rate: 0 });
+  const pulled = await call('/store/pull', 'POST', {});
+  assert.equal(pulled.only_on_bricklink.length, 1);
+  const r = await call('/store/import', 'POST', { inventory_ids: [900] });
+  assert.equal(r.added.length, 1);
+  const l = await listingFor(r.added[0].id);
+  assert.equal(l.bl_inventory_id, 900);
+  assert.equal(l.price, 0.03);
+  assert.deepEqual(l.change, { op: 'update', why: 'drawer note' }, 'only its drawer and BV# note get added');
+  // A second BrickLink lot carrying the same BV# note is shown as a duplicate, not merged.
+  const linked = [...lots.values()].find((x) => x.item.no === '3001' && x.color_id === 5);
+  lots.set(901, { ...linked, inventory_id: 901, quantity: 1 });
+  const again = await call('/store/pull', 'POST', {});
+  const dup = again.only_on_bricklink.find((x) => x.inventory_id === 901);
+  assert.equal(dup.duplicate, true);
+  assert.equal((await listingFor(l.item.id)).bl_inventory_id, 900);
+  lots.delete(901);
+});
+
+test('a minifig whose price jumps is flagged and held at its old price', async () => {
+  const fig = await add({ kind: 'minifig', item_no: 'sw0002', qty: 1, condition: 'used' });
+  // What it sold for a week ago.
+  dbm.db.run("INSERT INTO market_prices(kind, item_no, color_id, cond, date, status, avg, sales) VALUES('minifig', 'sw0002', -1, 'U', date('now', '-7 days'), 'ok', 10, 5)");
+  await call('/store/list', 'POST', { item_ids: [fig.id] });
+  assert.equal((await listingFor(fig.id)).price, 10);
+  setMarket('MINIFIG', 'sw0002', -1, 'U', 'sold', [[1, 14], [1, 15], [1, 16]]);
+  setMarket('MINIFIG', 'sw0002', -1, 'U', 'stock', [[1, 18], [1, 22]]);
+  const r = await call('/store/refresh', 'POST', {});
+  assert.equal(r.flagged.length, 1);
+  assert.equal(r.flagged[0].pct, 50);
+  let l = await listingFor(fig.id);
+  assert.equal(l.price, 10, 'held at the old price until you decide');
+  assert.equal(l.hold.reason, 'jump');
+  assert.equal(l.flag.suggested, 17.46);
+  const alerts = await call('/store/alerts');
+  assert.equal(alerts[0].item.item_no, 'sw0002');
+  await call(`/store/listings/${l.id}/hold`, 'POST', { action: 'accept' });
+  l = await listingFor(fig.id);
+  assert.equal(l.price, 17.46);
+  assert.equal(l.flag, null);
+});
+
+test('a big price drop waits for you', async () => {
+  setMarket('PART', '3001', 5, 'U', 'sold', [[5, 0.02], [5, 0.02]]);
+  await call('/store/refresh', 'POST', { force: true });
+  const l = (await call('/store')).listings.find((x) => x.item.item_no === '3001' && x.item.color_id === 5);
+  assert.equal(l.hold.reason, 'drop');
+  assert.equal(l.price, 0.105);
+  await call(`/store/listings/${l.id}/hold`, 'POST', { action: 'accept' });
+  assert.equal((await listingFor(l.item.id)).price, 0.02);
+});
+
+test('API calls are counted against the daily budget', async () => {
+  const s = await call('/store');
+  assert.ok(s.summary.calls_today > 10);
+  assert.equal(s.summary.calls_left, 4500 - s.summary.calls_today);
+});

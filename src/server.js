@@ -9,6 +9,7 @@ import { STRATEGIES, activeStrategy, suggestLocation, applyPlacement, planReorga
 import * as api from './integrations.js';
 import { SHEETS, stickerList, stickersPdf, renameToNumbers } from './stickers.js';
 import * as orders from './orders.js';
+import * as store from './store.js';
 import { cachedImage, savePhoto, photoFile, removePhoto } from './images.js';
 import { rememberBrickLink, colorsFor, catalogFind, catalogResolve, catalogSearch, catalogStats, importBrickLink, clearBrickLink } from './partsdb.js';
 import { chat, resetChat, analyzePhoto, collectionSummary } from './claude.js';
@@ -329,6 +330,37 @@ export function createApp() {
     return { location: getItem(r.id)?.location || null, reason: r.suggestion?.reason || null };
   };
   app.get('/api/orders', (req, res) => res.json(orders.listOrders({ direction: req.query.direction, status: req.query.status })));
+  // ---------- your BrickLink store ----------
+  const storeAdd = (b) => { const r = addAndPlace(b); return { item: getItem(r.id) }; };
+  app.get('/api/store', (req, res) => res.json({ summary: store.storeSummary(), settings: store.storeSettings(), listings: store.listListings({ filter: req.query.filter }) }));
+  app.put('/api/store/settings', (req, res) => res.json(store.saveStoreSettings(req.body || {})));
+  app.post('/api/store/list', (req, res) => {
+    const b = req.body || {};
+    let ids = Array.isArray(b.item_ids) ? b.item_ids.map(Number) : [];
+    if (b.all_unlisted) {
+      const kinds = Array.isArray(b.kinds) && b.kinds.length ? b.kinds : ['part', 'minifig', 'set'];
+      ids = db.all(`SELECT id FROM items i WHERE qty > 0 AND kind IN (${kinds.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM listings l WHERE l.item_id = i.id)`, ...kinds).map((r) => r.id);
+    }
+    res.json({ listed: store.listItems(ids, b).length });
+  });
+  app.get('/api/store/listings/:id', (req, res) => { const l = store.listing(req.params.id); if (!l) return res.status(404).json({ error: 'Not found' }); res.json(l); });
+  app.put('/api/store/listings/:id', (req, res) => res.json(store.listing(store.updateListing(req.params.id, req.body || {}).id)));
+  app.post('/api/store/listings/:id/hold', (req, res) => res.json(store.resolveHold(req.params.id, req.body?.action)));
+  app.delete('/api/store/listings/:id', (req, res) => { db.run('DELETE FROM listings WHERE id = ? AND bl_inventory_id IS NULL', req.params.id); db.run('UPDATE listings SET active = 0 WHERE id = ?', req.params.id); res.json({ ok: true }); });
+  app.post('/api/store/refresh', ah(async (req, res) => res.json(await store.refreshPrices({ force: !!req.body?.force, itemIds: req.body?.item_ids }))));
+  app.post('/api/store/pull', ah(async (req, res) => res.json(await store.pullStore())));
+  app.get('/api/store/preview', (req, res) => res.json(store.previewSync()));
+  app.post('/api/store/push', ah(async (req, res) => res.json(await store.pushSync({ listingIds: req.body?.listing_ids, syncOrders: () => orders.syncBrickLink() }))));
+  app.post('/api/store/import', (req, res) => res.json({ added: store.importLots(req.body?.inventory_ids || null, storeAdd) }));
+  app.get('/api/store/alerts', (req, res) => res.json(store.priceAlerts()));
+  app.delete('/api/store/alerts/:itemId', (req, res) => { store.dismissAlert(req.params.itemId); res.json({ ok: true }); });
+  app.get('/api/store/market/:itemId', ah(async (req, res) => {
+    const item = getItem(req.params.itemId);
+    if (!item) return res.status(404).json({ error: 'Not found' });
+    res.json(db.all("SELECT * FROM market_prices WHERE kind = ? AND item_no = ? AND color_id = ? AND cond = ? ORDER BY date", item.kind, item.item_no,
+      item.kind === 'part' && item.color_id != null ? item.color_id : -1, item.condition === 'new' || item.sealed ? 'N' : 'U'));
+  }));
+
   app.get('/api/orders/meta', (req, res) => res.json({ carriers: orders.CARRIER_NAMES, labels: orders.LABEL_SIZES, status: orders.STATUS_LABEL, sale_steps: orders.SALE_STEPS, purchase_steps: orders.PURCHASE_STEPS }));
   app.post('/api/orders', (req, res) => res.json(orders.createOrder(req.body || {})));
   app.post('/api/orders/sync/bricklink', ah(async (req, res) => res.json(await orders.syncBrickLink())));
@@ -662,6 +694,7 @@ export function createApp() {
       wishlist: db.all('SELECT * FROM wishlist'), price_history: db.all('SELECT * FROM price_history'),
       portfolio_snapshots: db.all('SELECT * FROM portfolio_snapshots'),
       orders: db.all('SELECT * FROM orders'), order_items: db.all('SELECT * FROM order_items'),
+      listings: db.all('SELECT * FROM listings'), market_prices: db.all('SELECT * FROM market_prices'),
     });
   });
 
@@ -692,7 +725,7 @@ export function createApp() {
     const data = req.body || {};
     if (!Array.isArray(data.items)) return res.status(400).json({ error: 'Not a BrickVault export file' });
     db.transaction(() => {
-      if (data.replace) { db.run('DELETE FROM orders'); db.run('DELETE FROM items'); db.run('DELETE FROM storage_units'); db.run('DELETE FROM wishlist'); }
+      if (data.replace) { db.run('DELETE FROM listings'); db.run('DELETE FROM orders'); db.run('DELETE FROM items'); db.run('DELETE FROM storage_units'); db.run('DELETE FROM wishlist'); }
       const idMap = new Map();
       const itemMap = new Map();
       const units = [...(data.storage_units || [])].sort((a, b) => (a.parent_id ? 1 : 0) - (b.parent_id ? 1 : 0) || a.id - b.id);
@@ -727,6 +760,18 @@ export function createApp() {
         const cols = Object.keys(rest);
         db.run(`INSERT INTO order_items(${cols.join(',')}) VALUES(${cols.map(() => '?').join(',')})`, ...cols.map((c) => rest[c]));
       }
+      for (const l of data.listings || []) {
+        const { id, created_at, ...rest } = l;
+        if (!itemMap.has(rest.item_id)) continue;
+        rest.item_id = itemMap.get(rest.item_id);
+        const cols = Object.keys(rest);
+        db.run(`INSERT INTO listings(${cols.join(',')}) VALUES(${cols.map(() => '?').join(',')}) ON CONFLICT(item_id) DO NOTHING`, ...cols.map((c) => rest[c]));
+      }
+      for (const m of data.market_prices || []) {
+        const { id, ...rest } = m;
+        const cols = Object.keys(rest);
+        db.run(`INSERT INTO market_prices(${cols.join(',')}) VALUES(${cols.map(() => '?').join(',')}) ON CONFLICT DO NOTHING`, ...cols.map((c) => rest[c]));
+      }
       for (const w of data.wishlist || []) {
         db.run('INSERT INTO wishlist(kind,item_no,name,image_url,target_price,current_price,retail_price,retiring,notes) VALUES(?,?,?,?,?,?,?,?,?)',
           w.kind, w.item_no, w.name, w.image_url, w.target_price, w.current_price, w.retail_price, w.retiring, w.notes);
@@ -748,7 +793,7 @@ export function createApp() {
 // Things only the desktop app can do (set by electron/main.js), such as opening BrickLink in its own window.
 let desktop = null;
 
-export async function startServer({ port = Number(process.env.PORT) || 4321, host = '127.0.0.1', dataDir, codec, desktop: hooks = null } = {}) {
+export async function startServer({ port = Number(process.env.PORT) || 4321, host = '127.0.0.1', dataDir, codec, desktop: hooks = null, scheduler = !process.env.BRICKVAULT_NO_SCHEDULER } = {}) {
   desktop = hooks;
   await initDb({ dataDir, codec });
   snapshot();
@@ -756,7 +801,11 @@ export async function startServer({ port = Number(process.env.PORT) || 4321, hos
   return new Promise((resolve) => {
     const server = app.listen(port, host, () => {
       const p = server.address().port;
-      resolve({ server, port: p, url: `http://${host}:${p}`, close: () => { flush(); server.close(); } });
+      // Once a day while the app is open: refresh store prices and send changes to BrickLink.
+      const daily = () => store.dailyRun(() => orders.syncBrickLink()).catch((e) => logActivity('store', `Daily store update stopped: ${e.message}`));
+      const timers = scheduler ? [setTimeout(daily, 90 * 1000), setInterval(daily, 30 * 60 * 1000)] : [];
+      for (const t of timers) t.unref?.();
+      resolve({ server, port: p, url: `http://${host}:${p}`, close: () => { for (const t of timers) clearTimeout(t); flush(); server.close(); } });
     });
   });
 }

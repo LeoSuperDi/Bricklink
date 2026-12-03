@@ -4,7 +4,7 @@
 //  - BrickEconomy: set & minifig values, growth, retirement, forecasts
 //  - BrickLink: price guide (OAuth 1.0a), catalog items
 import crypto from 'node:crypto';
-import { getSetting } from './db.js';
+import { getSetting, setSetting } from './db.js';
 import { inferCategory } from './catalog.js';
 
 const UA = 'BrickVault/1.0 (desktop collection manager)';
@@ -169,7 +169,23 @@ export async function brickeconomy(kind, itemNo) {
 }
 
 // ---------- BrickLink (OAuth 1.0a, HMAC-SHA1) ----------
-const BL = 'https://api.bricklink.com/api/store/v1';
+const BL = process.env.BRICKLINK_API_BASE || 'https://api.bricklink.com/api/store/v1';
+
+// BrickLink allows 5,000 API calls a day per store. Count them, and stop before the limit
+// so a big price refresh never locks you out of syncing orders.
+export function bricklinkCallsToday() {
+  const c = getSetting('bricklink_calls', null);
+  const today = new Date().toISOString().slice(0, 10);
+  return c?.date === today ? c.n : 0;
+}
+export function bricklinkCallsLeft() {
+  const budget = Number(getSetting('store', {})?.daily_budget) || 4500;
+  return Math.max(0, budget - bricklinkCallsToday());
+}
+function countCall() {
+  if (bricklinkCallsLeft() <= 0) throw new ApiError('BrickLink', 'today’s API call budget is used up. BrickLink allows 5,000 calls a day; the rest waits until tomorrow.', 429);
+  setSetting('bricklink_calls', { date: new Date().toISOString().slice(0, 10), n: bricklinkCallsToday() + 1 });
+}
 const enc = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
 
 function bricklinkAuthHeader(method, url, query) {
@@ -191,6 +207,7 @@ function bricklinkAuthHeader(method, url, query) {
 }
 
 async function bl(path, query = {}) {
+  countCall();
   const url = BL + path;
   const qs = new URLSearchParams(query).toString();
   const body = await getJson('BrickLink', qs ? `${url}?${qs}` : url, { headers: { Authorization: bricklinkAuthHeader('GET', url, query) } });
@@ -199,8 +216,11 @@ async function bl(path, query = {}) {
 }
 
 async function blSend(method, path, payload) {
+  countCall();
   const url = BL + path;
-  const body = await getJson('BrickLink', url, { method, headers: { Authorization: bricklinkAuthHeader(method, url, {}), 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const init = { method, headers: { Authorization: bricklinkAuthHeader(method, url, {}) } };
+  if (payload !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(payload); }
+  const body = await getJson('BrickLink', url, init);
   if (body?.meta && body.meta.code !== 200) throw new ApiError('BrickLink', `${body.meta.message}: ${body.meta.description}`, body.meta.code);
   return body.data;
 }
@@ -256,6 +276,30 @@ export async function bricklinkPriceGuide(kind, itemNo, colorId) {
   if (!n && !u) throw new ApiError('BrickLink', 'no price guide data for this item.');
   return { value_new: n?.avg ?? null, value_used: u?.avg ?? null, new: n, used: u, currency };
 }
+
+/**
+ * One BrickLink price guide: guide 'sold' (the last 6 months of sales) or 'stock' (for sale now).
+ * Returns BrickLink's numbers plus every sale or listing in price_detail.
+ */
+export async function bricklinkGuide(kind, itemNo, colorId, cond, guide = 'sold') {
+  const q = { guide_type: guide, new_or_used: cond, currency_code: getSetting('currency', 'USD') };
+  if (kind === 'part' && colorId != null && colorId >= 0) q.color_id = String(colorId);
+  const d = await bl(`/items/${blType(kind)}/${encodeURIComponent(blNo(kind, itemNo))}/price`, q);
+  const num = (v) => (v == null || v === '' ? null : Number(v));
+  return {
+    min: num(d.min_price), max: num(d.max_price), avg: num(d.avg_price), qty_avg: num(d.qty_avg_price),
+    lots: Number(d.unit_quantity) || 0, units: Number(d.total_quantity) || 0, currency: d.currency_code,
+    detail: (d.price_detail || []).map((x) => ({ qty: Number(x.quantity) || 0, price: num(x.unit_price), date: x.date_ordered || null })),
+  };
+}
+
+// ---------- BrickLink store inventory ----------
+export const bricklinkItemType = blType;
+export const bricklinkItemNo = blNo;
+export async function bricklinkInventories() { return bl('/inventories'); }
+export async function bricklinkCreateInventory(lot) { return blSend('POST', '/inventories', lot); }
+export async function bricklinkUpdateInventory(id, changes) { return blSend('PUT', `/inventories/${id}`, changes); }
+export async function bricklinkDeleteInventory(id) { return blSend('DELETE', `/inventories/${id}`); }
 
 // ---------- Unified valuation ----------
 export async function lookupValue(item) {

@@ -121,6 +121,58 @@ CREATE TABLE IF NOT EXISTS price_history (
 );
 CREATE INDEX IF NOT EXISTS idx_ph ON price_history(kind, item_no, date);
 
+-- Your BrickLink store: one listing per inventory lot you sell.
+CREATE TABLE IF NOT EXISTS listings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id INTEGER NOT NULL UNIQUE REFERENCES items(id) ON DELETE CASCADE,
+  active INTEGER NOT NULL DEFAULT 1,
+  keep_qty INTEGER NOT NULL DEFAULT 0,
+  price_mode TEXT NOT NULL DEFAULT 'auto',
+  manual_price REAL,
+  price REAL,
+  price_note TEXT,
+  hold TEXT,
+  flag TEXT,
+  bl_inventory_id INTEGER,
+  bl_qty INTEGER,
+  bl_price REAL,
+  bl_description TEXT,
+  bl_remarks TEXT,
+  bl_sale_rate INTEGER,
+  bl_pulled_at TEXT,
+  sync_state TEXT,
+  sync_error TEXT,
+  synced_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_listings_bl ON listings(bl_inventory_id);
+
+-- BrickLink price guide snapshots, one per item, color and condition per day.
+CREATE TABLE IF NOT EXISTS market_prices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  item_no TEXT NOT NULL,
+  color_id INTEGER NOT NULL DEFAULT -1,
+  cond TEXT NOT NULL,
+  date TEXT NOT NULL DEFAULT (date('now')),
+  status TEXT NOT NULL,
+  avg REAL,
+  bl_avg REAL,
+  bl_qty_avg REAL,
+  sales INTEGER,
+  units INTEGER,
+  ignored INTEGER,
+  min REAL,
+  max REAL,
+  stock_min REAL,
+  stock_avg REAL,
+  stock_lots INTEGER,
+  UNIQUE(kind, item_no, color_id, cond, date)
+);
+
+-- Colors BrickLink knows a part in, so prices for a color it was never made in are ignored.
+CREATE TABLE IF NOT EXISTS known_colors (item_no TEXT PRIMARY KEY, colors TEXT NOT NULL, fetched_at TEXT NOT NULL DEFAULT (datetime('now')));
+
 CREATE TABLE IF NOT EXISTS portfolio_snapshots (
   date TEXT PRIMARY KEY, total_value REAL, total_cost REAL, item_count INTEGER
 );

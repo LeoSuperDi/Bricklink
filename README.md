@@ -68,6 +68,10 @@ Every key is optional. Without any keys, scanning, storage and organizing still 
    - By size
    - Keep sets together
    - By theme
+   - Minifig parts by type (heads, torsos, legs, hair and headgear, weapons and tools, accessories, capes and armor)
+   - Complete minifigs, one slot each (loose minifig parts still go by type)
+
+   If your collection is mostly minifigs, the Storage page has a **Sample setup for minifigs** button: a display frame with one slot per figure, a drawer cabinet for minifig parts by type, a case for everything else, and a repair bin. Cabinets can also take only one kind of minifig part, such as a drawer cabinet just for heads.
 3. **Scan or add a piece.** BrickVault picks a drawer in this order:
    1. If it's damaged and you have a repair bin, it goes there.
    2. If you already have that exact part in that color, it goes in the same drawer.

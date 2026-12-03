@@ -61,8 +61,12 @@ const DAMAGE_TAGS = ['Scratched', 'Cracked', 'Stress marks', 'Bite marks', 'Yell
 
 function spinner(text) { return h('div', { class: 'row muted' }, h('span', { class: 'spinner' }), text || 'Loading'); }
 
+// Catalog pictures go through the app's local cache, so they're fast and work offline once seen.
+const imgSrc = (src) => (/^https?:\/\//.test(src || '') ? '/api/img?u=' + encodeURIComponent(src) : src || '');
+const itemPic = (r) => (r?.photo ? `/api/items/${r.id}/photo?v=${encodeURIComponent(r.photo)}` : r?.image_url);
+const condText = (c) => (meta.conditions || {})[c || 'used'] || 'Used';
 function img(src, cls = 'thumb') {
-  const i = h('img', { class: cls, src: src || '', alt: '', loading: 'lazy' });
+  const i = h('img', { class: cls, src: imgSrc(src), alt: '', loading: 'lazy' });
   i.onerror = () => { i.style.visibility = 'hidden'; };
   return i;
 }
@@ -160,6 +164,56 @@ function putawayBox(s, { done = false } = {}) {
     s.alternatives?.length ? h('div', { class: 'small muted' }, `Some are also in ${s.alternatives.map((a) => a.path).join(' and ')}.`) : null);
 }
 
+// ---------------------------------------------------------------- color picker
+// Colors grouped by family, light to dark. The colors this part actually comes in go first.
+const partColorCache = new Map();
+function colorPicker(st, onPick) {
+  const byId = new Map(meta.colors.map((c) => [c.id, c]));
+  let showAll = localStorage.getItem('allColors') === '1';
+  let query = '';
+  let comesIn = null;
+  const box = h('div', { class: 'cpick' });
+  const swatch = (c) => {
+    const fam = /^trans/i.test(c.name) ? ' trans' : /pearl|chrome|metallic|silver|gold|copper|brass/i.test(c.name) ? ' metal' : '';
+    const b = h('button', { type: 'button', role: 'radio', 'aria-checked': String(Number(st.color_id) === c.id), title: c.name, 'aria-label': c.name,
+      class: 'sw' + fam + (Number(st.color_id) === c.id ? ' on' : ''), style: { '--c': '#' + c.hex } });
+    b.onclick = () => { onPick(c); render(); };
+    return b;
+  };
+  const search = h('input', { type: 'search', class: 'cpick-find', placeholder: 'Find a color', 'aria-label': 'Find a color', oninput: (e) => { query = e.target.value.trim().toLowerCase(); render(); } });
+  const body = h('div', { class: 'cpick-body' });
+  const toggle = h('button', { type: 'button', class: 'btn ghost sm', onclick: () => { showAll = !showAll; localStorage.setItem('allColors', showAll ? '1' : '0'); render(); } });
+  function render() {
+    const rows = [];
+    if (query) {
+      const hits = meta.colors.filter((c) => c.name.toLowerCase().includes(query));
+      rows.push(hits.length ? h('div', { class: 'cpick-row' }, h('span', { class: 'fam' }, `${hits.length} found`), h('div', { class: 'sws' }, hits.map(swatch))) : h('p', { class: 'small muted', style: { margin: 0 } }, 'No color by that name.'));
+    } else {
+      // Sorted by color family. Without "show all", only the colors this part is made in
+      // (or the everyday ones when that isn't known), plus the one already picked.
+      const only = !showAll && comesIn?.length ? new Set(comesIn.filter((id) => byId.has(id))) : null;
+      const keep = (c) => showAll || c.id === Number(st.color_id) || (only ? only.has(c.id) : c.common);
+      if (only) rows.push(h('p', { class: 'small muted cpick-note' }, `The ${only.size} colors this part was made in.`));
+      for (const g of meta.color_groups || []) {
+        const cs = g.ids.map((id) => byId.get(id)).filter((c) => c && keep(c));
+        if (cs.length) rows.push(h('div', { class: 'cpick-row' }, h('span', { class: 'fam' }, g.family), h('div', { class: 'sws' }, cs.map(swatch))));
+      }
+    }
+    body.replaceChildren(...rows);
+    toggle.textContent = showAll ? (comesIn?.length ? "Show this part's colors" : 'Show everyday colors only') : `Show all ${meta.colors.length} colors`;
+  }
+  // Which colors this part comes in, from BrickLink or the built-in catalog.
+  const no = (st.kind || 'part') === 'part' ? String(st.item_no || '').trim() : '';
+  if (no) {
+    const hit = partColorCache.get(no);
+    if (hit) comesIn = hit;
+    else api('/catalog/colors/' + encodeURIComponent(no)).then((r) => { partColorCache.set(no, r.ids); comesIn = r.ids; render(); }).catch(() => {});
+  }
+  render();
+  box.append(h('div', { class: 'row', style: { gap: '8px', flexWrap: 'nowrap' } }, search, toggle), body);
+  return box;
+}
+
 // ---------------------------------------------------------------- item form
 function itemForm(item, { onChange, showStorage = false, storage = [] } = {}) {
   const st = { qty: 1, condition: 'used', kind: 'part', damage_tags: [], ...item };
@@ -168,14 +222,7 @@ function itemForm(item, { onChange, showStorage = false, storage = [] } = {}) {
   const input = (k, type = 'text', extra = {}) => h('input', { type, value: st[k] ?? '', ...extra, oninput: (e) => set(k, type === 'number' ? (e.target.value === '' ? null : Number(e.target.value)) : e.target.value) });
 
   const colorName = h('span', { class: 'small muted' }, st.color_name || 'Pick a color');
-  const colorGrid = h('div', { class: 'color-grid', role: 'radiogroup', 'aria-label': 'Color' }, meta.colors.map((c) => {
-    const b = h('button', { type: 'button', title: c.name, 'aria-label': c.name, style: { background: '#' + c.hex }, class: Number(st.color_id) === c.id ? 'on' : '' });
-    b.onclick = () => {
-      st.color_id = c.id; st.color_name = c.name; colorName.textContent = c.name;
-      colorGrid.querySelectorAll('button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); emit();
-    };
-    return b;
-  }));
+  const colorGrid = colorPicker(st, (c) => { st.color_id = c.id; st.color_name = c.name; colorName.textContent = c.name; emit(); });
 
   const tagChips = h('div', { class: 'row', style: { gap: '6px' } }, DAMAGE_TAGS.map((t) => {
     const c = h('button', { type: 'button', class: 'chip toggle' + (st.damage_tags?.includes(t) ? ' on' : '') }, t);
@@ -207,12 +254,12 @@ function itemForm(item, { onChange, showStorage = false, storage = [] } = {}) {
     } }, kindLabel[k])));
 
   return h('div', { class: 'col' },
-    kindSeg,
+    st.image_url ? h('div', { class: 'row', style: { flexWrap: 'nowrap', justifyContent: 'space-between' } }, kindSeg, img(st.image_url, 'thumb lg')) : kindSeg,
     h('div', { class: 'grid3', style: { gridTemplateColumns: '1fr 2fr' } }, fld('Number', input('item_no', 'text', { placeholder: '3001, 10305, sw0001' })), fld('Name', input('name'))),
     partOnly,
     h('div', { class: 'grid3' },
       fld('How many', input('qty', 'number', { min: 1 })),
-      fld('Condition', h('select', { onchange: (e) => set('condition', e.target.value) }, [['used', 'Used'], ['new', 'New']].map(([v, l]) => h('option', { value: v, selected: st.condition === v }, l)))),
+      fld('Condition', h('select', { onchange: (e) => set('condition', e.target.value) }, Object.entries(meta.conditions || { used: 'Used', new: 'New' }).map(([v, l]) => h('option', { value: v, selected: (st.condition || 'used') === v }, l)))),
       fld('Paid each', input('purchase_price', 'number', { step: '0.01', min: 0, placeholder: 'Optional' }))),
     h('div', { class: 'grid3' },
       catField,
@@ -440,6 +487,11 @@ views.scan = async (root) => {
     addBtn.disabled = true;
     try {
       const r = await api('/items', { method: 'POST', body: current });
+      // Keep the photo you scanned with the piece (handy for damage and printed parts).
+      if (scanState.file && localStorage.getItem('keepScanPhoto') !== '0') {
+        const fd = new FormData(); fd.append('image', scanState.file);
+        fetch(`/api/items/${r.item.id}/photo`, { method: 'POST', body: fd }).catch(() => {});
+      }
       await loadStorage();
       putaway.replaceChildren(r.suggestion ? putawayBox(r.suggestion, { done: true }) : h('div', { class: 'putaway' }, h('div', { class: 'where' }, r.item.location ? `Put it in ${r.item.location}` : 'Added. It has no place yet.')));
       toast(`Added ${r.item.qty}x ${r.item.name || r.item.item_no}${r.merged ? ' to the lot you already have' : ''}.`);
@@ -492,11 +544,11 @@ views.inventory = async (root, params) => {
       h('table', { class: 'list' },
         h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'Qty'), h('th', {}, 'Item'), h('th', {}, 'Color'), h('th', {}, 'Condition'), h('th', {}, 'Stored in'), h('th', { class: 'num' }, 'Value'))),
         h('tbody', {}, rows.map((r) => h('tr', { class: 'click', tabindex: 0, onclick: () => openItem(r.id, load), onkeydown: (e) => { if (e.key === 'Enter') openItem(r.id, load); } },
-          h('td', {}, img(r.image_url)),
+          h('td', {}, img(itemPic(r))),
           h('td', { class: 'num qty' }, `${r.qty}x`),
           h('td', {}, h('div', { class: 'itemno' }, r.name || r.item_no), h('div', { class: 'sub2' }, r.kind === 'part' ? r.item_no : `${kindLabel[r.kind]} ${r.item_no}`)),
           h('td', {}, h('span', { class: 'row', style: { gap: '7px', flexWrap: 'nowrap' } }, swatch(r), r.color_name || '')),
-          h('td', {}, r.condition === 'new' ? 'New' : 'Used', r.damaged ? [' ', h('span', { class: 'chip dmg', title: (r.damage_tags || []).join(', ') }, `${r.damage_severity || ''} damage`)] : null),
+          h('td', {}, condText(r.condition), r.damaged ? [' ', h('span', { class: 'chip dmg', title: (r.damage_tags || []).join(', ') }, `${r.damage_severity || ''} damage`)] : null),
           h('td', {}, r.location || h('span', { class: 'chip warn' }, 'Unsorted')),
           h('td', { class: 'num' }, r.current_value != null ? money(r.current_value * r.qty) : '–'))))));
   };
@@ -530,12 +582,19 @@ async function openItem(id, onChanged) {
   const blNo = item.kind === 'set' && !/-\d+$/.test(item.item_no) ? item.item_no + '-1' : item.item_no;
   openSheet(h('div', { class: 'col', style: { gap: '18px' } },
     h('div', { class: 'row', style: { flexWrap: 'nowrap', alignItems: 'flex-start' } }, img(item.image_url, 'thumb lg'),
+      item.photo ? img(itemPic(item), 'thumb lg photo') : null,
       h('div', {}, h('div', { class: 'qty', style: { fontSize: '22px' } }, `${item.qty}x`), h('h2', { style: { margin: '2px 0' } }, item.name || item.item_no),
         h('div', { class: 'muted small' }, item.item_no, item.color_name ? `, ${item.color_name}` : ''),
         h('div', { style: { marginTop: '6px' } }, item.location ? `In ${item.location}` : h('span', { class: 'chip warn' }, 'Unsorted')))),
     h('div', { class: 'row' },
       h('button', { class: 'btn', onclick: async () => { try { const r = await api(`/items/${id}/place`, { method: 'POST', body: {} }); await loadStorage(); putaway.replaceChildren(putawayBox(r.suggestion, { done: true })); onChanged?.(); } catch (e) { fail(e); } } }, 'Find its spot'),
       h('button', { class: 'btn', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { const r = await api(`/items/${id}/value`, { method: 'POST' }); renderValue(r.item); toast(`Value updated from ${r.value.source}.`); onChanged?.(); } catch (er) { fail(er); } b.disabled = false; } }, 'Update value'),
+      h('label', { class: 'btn' }, item.photo ? 'Replace my photo' : 'Add my photo', h('input', { type: 'file', accept: 'image/*', style: { display: 'none' }, onchange: async (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        const fd = new FormData(); fd.append('image', f);
+        try { const r = await fetch(`/api/items/${id}/photo`, { method: 'POST', body: fd }); if (!r.ok) throw new Error((await r.json()).error); toast('Photo saved.'); onChanged?.(); openItem(id, onChanged); } catch (er) { fail(er); }
+      } })),
+      item.photo ? h('button', { class: 'btn ghost', onclick: async () => { await api(`/items/${id}/photo`, { method: 'DELETE' }); toast('Photo removed.'); onChanged?.(); openItem(id, onChanged); } }, 'Remove my photo') : null,
       h('a', { class: 'btn ghost', href: `https://www.bricklink.com/v2/catalog/catalogitem.page?${blType}=${encodeURIComponent(blNo)}`, target: '_blank' }, 'Open on BrickLink')),
     putaway,
     valueBox,
@@ -569,6 +628,7 @@ function drawerTile(u, highlight, done) {
   const label = u.is_damaged_bin ? tape('Damaged', 'dmg') : u.rule ? tape(ruleText(u.rule), 'pinned') : u.slot_key ? tape(u.slot_key) : null;
   return h('button', { type: 'button', class: 'drawer' + (u.id === highlight ? ' hl' : ''), title: u.rule ? 'Pinned' : u.name, onclick: () => unitSheet(u, done) },
     h('span', { class: 'dn' }, u.name), label,
+    u.pics ? h('span', { class: 'pics' }, String(u.pics).split('|').map((p) => img(p, 'mini'))) : null,
     h('span', { class: 'contents' }, colors.map((c) => h('i', { style: { background: c === '-1' ? '#fff' : '#' + (colorHex(c) || 'ccc') } })),
       u.pieces ? h('span', {}, `${u.pieces}${u.capacity ? ` of ${u.capacity}` : ' pcs'}`) : null));
 }
@@ -645,7 +705,7 @@ function pilePanel(p, done) {
       return h('div', { class: 'pile' },
         h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('b', {}, b.path), h('span', { class: 'small muted' }, `${b.pcs}${b.capacity ? ` of ${b.capacity}` : ''} pieces, ${plural(b.groups.length, 'kind')}`)),
         b.groups.length ? h('table', { class: 'list piles-table' }, h('tbody', {}, shown.map((g) => h('tr', { class: g.ready ? 'ready' : '' },
-          h('td', {}, g.key),
+          h('td', {}, h('span', { class: 'row', style: { gap: '8px', flexWrap: 'nowrap' } }, img(g.image_url, 'thumb sm'), g.key)),
           h('td', { class: 'meter' }, h('div', { class: 'bar' }, h('i', { style: { width: `${Math.min(100, (g.pcs / p.threshold) * 100)}%` } }))),
           h('td', { class: 'num' }, g.ready ? `${g.pcs} pcs` : `${g.pcs} of ${p.threshold}`),
           h('td', { class: 'act' }, g.ready ? (g.to ? h('button', { class: 'btn primary sm', onclick: () => take(b, g) }, `Move to ${g.to.name}`) : h('span', { class: 'small muted' }, 'Add an empty drawer for these')) : null))))) : h('p', { class: 'small muted', style: { margin: '6px 0 0' } }, 'Empty.'),
@@ -812,7 +872,7 @@ views.stickers = async (root) => {
 };
 
 // ---------------------------------------------------------------- sorting style
-const RULE_KINDS = [['', 'Anything'], ['minifig', 'A kind of minifig part'], ['size', 'Pieces of a size'], ['group', 'A kind of part'], ['color_family', 'A color family'], ['category', 'One category'], ['theme', 'One theme']];
+const RULE_KINDS = [['', 'Anything'], ['minifig', 'A kind of minifig part'], ['condition', 'A condition'], ['size', 'Pieces of a size'], ['group', 'A kind of part'], ['color_family', 'A color family'], ['category', 'One category'], ['theme', 'One theme']];
 views.organize = async (root) => {
   root.append(viewHead('Sorting style', 'How your drawers are organized. New pieces follow it, and changing it gives you a list of what to move.'));
   const [settings, unsorted, advice, units] = await Promise.all([api('/settings'), api('/items?unsorted=1'), api('/organize/advice'), loadStorage()]);
@@ -872,7 +932,7 @@ views.organize = async (root) => {
     };
     const saveRule = () => save({ rule: kind && value ? { [kind]: value } : null });
     const renderValue = () => {
-      const opts = { minifig: meta.zones.minifig, size: meta.zones.size, group: meta.zones.group, color_family: meta.zones.color_family }[kind];
+      const opts = { condition: Object.values(meta.conditions || {}), minifig: meta.zones.minifig, size: meta.zones.size, group: meta.zones.group, color_family: meta.zones.color_family }[kind];
       valueBox.replaceChildren(!kind ? '' : opts
         ? h('select', { 'aria-label': 'Which', onchange: (e) => { value = e.target.value; saveRule(); } }, h('option', { value: '' }, 'Choose'), opts.map((o) => h('option', { selected: value === o }, o)))
         : h('input', { type: 'text', 'aria-label': 'Which', value, placeholder: kind === 'theme' ? 'Star Wars' : 'Plates', onchange: (e) => { value = e.target.value.trim(); saveRule(); } }));
@@ -938,8 +998,8 @@ views.organize = async (root) => {
         ? `${plural(plan.moves.length, 'lot')} to move. Each group stays in the drawer that already holds most of it.${isCurrent ? '' : ' Cabinets with their own style keep it.'}`
         : 'Everything is already where it belongs.',
       plan.unplaced.length ? ` ${plural(plan.unplaced.length, 'item')} won’t fit; add ${plural(plan.units_needed, 'more drawer')}.` : ''),
-      plan.moves.length ? h('table', { class: 'list' }, h('thead', {}, h('tr', {}, h('th', { class: 'num' }, 'Qty'), h('th', {}, 'Piece'), h('th', {}, 'Take from'), h('th', {}, 'Put in'), h('th', {}, 'Label'))),
-        h('tbody', {}, plan.moves.map((m) => h('tr', {}, h('td', { class: 'num qty' }, `${m.qty}x`), h('td', {}, h('div', { class: 'itemno' }, [m.color_name, m.name || m.item_no].filter(Boolean).join(' ')), h('div', { class: 'sub2' }, m.item_no)),
+      plan.moves.length ? h('table', { class: 'list' }, h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'Qty'), h('th', {}, 'Piece'), h('th', {}, 'Take from'), h('th', {}, 'Put in'), h('th', {}, 'Label'))),
+        h('tbody', {}, plan.moves.map((m) => h('tr', {}, h('td', {}, img(m.image_url)), h('td', { class: 'num qty' }, `${m.qty}x`), h('td', {}, h('div', { class: 'itemno' }, [m.color_name, m.name || m.item_no].filter(Boolean).join(' ')), h('div', { class: 'sub2' }, m.item_no)),
           h('td', { class: 'muted' }, m.from || 'Unsorted'), h('td', {}, h('b', {}, m.to)), h('td', {}, tape(m.key, m.key === 'Damaged' ? 'dmg' : m.key === 'Pinned' ? 'pinned' : '')))))) : null,
       plan.unplaced.length ? h('p', { style: { color: 'var(--red)' } }, 'Needs space: ', [...new Set(plan.unplaced.map((u) => u.key))].join(', ')) : null));
   }
@@ -1062,6 +1122,174 @@ views.build = async (root, params) => {
 };
 
 // ---------------------------------------------------------------- wishlist
+// ---------------------------------------------------------------- orders
+const PLATFORMS = ['BrickLink', 'BrickOwl', 'eBay', 'In person', 'Other'];
+const orderState = { direction: 'sale', open: true };
+let orderMeta = null;
+const statusChip = (o) => h('span', { class: 'chip status-' + o.status }, orderMeta?.status?.[o.status] || o.status);
+
+views.orders = async (root) => {
+  orderMeta ||= await api('/orders/meta');
+  const st = orderState;
+  root.append(viewHead('Orders', 'What you sell and what you buy: which drawer to pick each piece from, shipping, tracking and labels.',
+    meta.keys.bricklink ? h('button', { class: 'btn', onclick: async (e) => {
+      const b = e.currentTarget; b.disabled = true; b.textContent = 'Getting orders';
+      try { const r = await api('/orders/sync/bricklink', { method: 'POST' }); toast(`BrickLink: ${plural(r.added, 'new order')}, ${r.updated} checked.`); render(); } catch (er) { fail(er); }
+      b.disabled = false; b.textContent = 'Get BrickLink orders';
+    } }, 'Get BrickLink orders') : null,
+    h('button', { class: 'btn', onclick: () => orderDialog('purchase', render) }, 'Add a purchase'),
+    h('button', { class: 'btn primary', onclick: () => orderDialog('sale', render) }, 'Add a sale')));
+  const seg = (items, cur, onPick) => h('div', { class: 'seg', role: 'radiogroup' }, items.map(([v, l]) =>
+    h('button', { class: cur === v ? 'on' : '', onclick: () => onPick(v) }, l)));
+  const bar = h('div', { class: 'row', style: { marginBottom: '18px' } });
+  const list = h('div');
+  root.append(bar, list);
+  async function render() {
+    bar.replaceChildren(seg([['sale', 'Sales'], ['purchase', 'Purchases']], st.direction, (v) => { st.direction = v; render(); }),
+      seg([[true, 'Open'], [false, 'All']], st.open, (v) => { st.open = v; render(); }));
+    const rows = await api(`/orders?direction=${st.direction}${st.open ? '&status=open' : ''}`);
+    if (!rows.length) {
+      list.replaceChildren(h('div', { class: 'empty' },
+        h('h2', {}, st.direction === 'sale' ? 'No sales yet' : 'No purchases yet'),
+        h('p', {}, st.direction === 'sale'
+          ? 'Add a sale, or get your orders from BrickLink. Each order lists the drawer to pick every piece from, takes the pieces out of your inventory when it ships, and prints the address label and packing slip.'
+          : 'Add something you bought. When it arrives, press Received and every piece is added to your inventory with the drawer to put it in.'),
+        h('button', { class: 'btn primary', onclick: () => orderDialog(st.direction, render) }, st.direction === 'sale' ? 'Add a sale' : 'Add a purchase')));
+      return;
+    }
+    list.replaceChildren(h('table', { class: 'list orders' },
+      h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Order'), h('th', {}, st.direction === 'sale' ? 'Buyer' : 'Seller'), h('th', {}, 'Date'), h('th', { class: 'num' }, 'Pieces'), h('th', {}, 'Status'), h('th', {}, 'Tracking'), h('th', { class: 'num' }, 'Total'))),
+      h('tbody', {}, rows.map((o) => h('tr', { class: 'click', tabindex: 0, onclick: () => orderSheet(o.id, render), onkeydown: (e) => { if (e.key === 'Enter') orderSheet(o.id, render); } },
+        h('td', {}, img(o.image_url)),
+        h('td', {}, h('div', { class: 'itemno' }, o.order_no || `#${o.id}`), h('div', { class: 'sub2' }, o.platform || '')),
+        h('td', {}, o.name || '–'),
+        h('td', {}, o.ordered_at || ''),
+        h('td', { class: 'num' }, `${o.pieces}`),
+        h('td', {}, statusChip(o)),
+        h('td', {}, o.tracking ? h('a', { href: o.tracking.url, target: '_blank', onclick: (e) => e.stopPropagation() }, `${o.tracking.carrier} ${o.tracking.number.slice(-6)}`) : h('span', { class: 'muted' }, '–')),
+        h('td', { class: 'num' }, money(o.total ?? (o.subtotal + (o.shipping_cost || 0)))))))));
+  }
+  await render();
+};
+
+function orderDialog(direction, done) {
+  const v = { direction, platform: 'BrickLink', order_no: '', name: '', address: '', email: '', shipping_cost: '', total: '', notes: '' };
+  const inp = (k, type = 'text', extra = {}) => h('input', { type, value: v[k], ...extra, oninput: (e) => { v[k] = e.target.value; } });
+  dialog(direction === 'sale' ? 'Add a sale' : 'Add a purchase', h('div', { class: 'col' },
+    h('div', { class: 'grid2', style: { gap: '12px' } },
+      fld('Sold on', h('select', { onchange: (e) => { v.platform = e.target.value; } }, PLATFORMS.map((p) => h('option', {}, p)))),
+      fld('Order number', inp('order_no', 'text', { placeholder: 'Optional' }))),
+    fld(direction === 'sale' ? 'Buyer' : 'Seller', inp('name')),
+    direction === 'sale' ? fld('Ship to', h('textarea', { rows: 4, placeholder: 'Name\nStreet\nCity, State ZIP\nCountry', oninput: (e) => { v.address = e.target.value; } })) : null,
+    h('div', { class: 'grid2', style: { gap: '12px' } }, fld('Shipping cost', inp('shipping_cost', 'number', { step: '0.01', min: 0, placeholder: 'Optional' })), fld('Order total', inp('total', 'number', { step: '0.01', min: 0, placeholder: 'Optional' })))),
+  (d) => h('button', { class: 'btn primary', onclick: async () => {
+    try { const o = await api('/orders', { method: 'POST', body: v }); d.close(); done(); orderSheet(o.id, done); } catch (e) { fail(e); }
+  } }, 'Add, then add the pieces'));
+}
+
+async function orderSheet(id, done) {
+  openSheet(spinner());
+  orderMeta ||= await api('/orders/meta');
+  const o = await api('/orders/' + id);
+  const isSale = o.direction === 'sale';
+  const reopen = () => { done?.(); orderSheet(id, done); };
+  const out = h('div');
+  const next = o.steps[o.steps.indexOf(o.status) + 1];
+  const stepLabel = { paid: 'Mark as paid', packed: 'Mark as packed', shipped: 'Mark as shipped', delivered: 'Mark as delivered', received: 'Received: add to my inventory' };
+  const setStatus = async (status) => {
+    if (status === 'shipped' && isSale && !confirm(`Mark as shipped? ${plural(o.pieces, 'piece')} come out of your inventory.`)) return;
+    try {
+      const r = await api(`/orders/${id}/status`, { method: 'POST', body: { status } });
+      toast(`${orderMeta.status[status]}.${r.bricklink ? ` BrickLink ${r.bricklink}.` : ''}`);
+      done?.();
+      if (r.putaway?.length) {
+        await orderSheet(id, done);
+        $('#sheet').prepend(h('div', { class: 'callout col', style: { gap: '10px', marginBottom: '18px' } }, h('h3', { style: { margin: 0 } }, 'Put them away'),
+          h('table', { class: 'list' }, h('tbody', {}, r.putaway.map((p) => h('tr', {}, h('td', {}, img(p.image_url)), h('td', { class: 'num qty' }, `${p.qty}x`),
+            h('td', {}, h('div', { class: 'itemno' }, [p.color_name, p.name].filter(Boolean).join(' ')), h('div', { class: 'sub2' }, p.item_no)),
+            h('td', {}, h('b', {}, p.location || 'No room yet'))))))));
+      } else orderSheet(id, done);
+    } catch (e) { fail(e); }
+  };
+
+  // Shipping and tracking
+  const ship = { carrier: o.carrier || '', tracking_no: o.tracking_no || '', name: o.name || '', address: o.address || '' };
+  let size = localStorage.getItem('labelSize') || '4x6';
+  const shipBox = h('div', { class: 'col', style: { gap: '12px' } },
+    isSale ? fld('Ship to', h('textarea', { rows: 4, oninput: (e) => { ship.address = e.target.value; } }, ship.address)) : null,
+    h('div', { class: 'grid2', style: { gap: '12px', gridTemplateColumns: '1fr 2fr' } },
+      fld('Carrier', h('select', { onchange: (e) => { ship.carrier = e.target.value; } }, h('option', { value: '' }, 'Work it out from the number'), orderMeta.carriers.map((c) => h('option', { selected: c === o.carrier }, c)))),
+      fld('Tracking number', h('input', { type: 'text', value: ship.tracking_no, placeholder: 'Paste it from the carrier’s label', oninput: (e) => { ship.tracking_no = e.target.value.trim(); } }))),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn sm', onclick: async () => { try { await api('/orders/' + id, { method: 'PUT', body: ship }); toast('Saved.'); reopen(); } catch (e) { fail(e); } } }, 'Save'),
+      o.tracking ? h('a', { class: 'btn ghost sm', href: o.tracking.url, target: '_blank' }, `Track on ${o.tracking.carrier === 'Other' ? '17TRACK' : o.tracking.carrier}`) : null));
+  const printBox = h('div', { class: 'row' },
+    h('select', { style: { width: 'auto' }, 'aria-label': 'Label size', onchange: (e) => { size = e.target.value; localStorage.setItem('labelSize', size); } },
+      Object.entries(orderMeta.labels).map(([k, l]) => h('option', { value: k, selected: size === k }, l.name))),
+    h('button', { class: 'btn', onclick: () => window.open(`/api/orders/${id}/label.pdf?size=${size}`, '_blank') }, 'Print address label'),
+    h('button', { class: 'btn', onclick: () => window.open(`/api/orders/${id}/slip.pdf`, '_blank') }, isSale ? 'Print packing slip' : 'Print list'));
+
+  // Lines
+  const lineRow = (l) => h('tr', { class: l.picked ? 'picked' : '' },
+    isSale ? h('td', {}, h('input', { type: 'checkbox', checked: l.picked, 'aria-label': 'Picked', onchange: async (e) => { await api(`/orders/${id}/items/${l.id}`, { method: 'PUT', body: { picked: e.target.checked } }); e.target.closest('tr').classList.toggle('picked', e.target.checked); } })) : null,
+    h('td', {}, img(l.image_url)),
+    h('td', {},
+      h('div', { class: 'itemno' }, h('b', {}, `${l.qty}x `), l.name || l.item_no),
+      h('div', { class: 'sub2 row', style: { gap: '7px' } }, `${l.kind === 'part' ? '' : kindLabel[l.kind] + ' '}${l.item_no}`,
+        l.color_name ? h('span', { class: 'row', style: { gap: '5px', flexWrap: 'nowrap' } }, swatch(l), l.color_name) : null,
+        l.condition ? h('span', {}, condText(l.condition)) : null)),
+    h('td', { class: 'where' },
+      isSale ? (l.location ? h('b', {}, l.location) : h('span', { class: 'chip warn' }, l.item_id ? 'Unsorted' : 'Not in inventory')) : null,
+      isSale && l.in_stock != null && l.in_stock < l.qty && !o.stock_done ? h('div', { class: 'sub2', style: { color: 'var(--red)' } }, `Only ${l.in_stock} in stock`) : null,
+      h('div', { class: 'sub2' }, l.unit_price != null ? `${money(l.unit_price)} each` : '')),
+    o.stock_done ? null : h('td', {}, h('button', { class: 'btn ghost sm', 'aria-label': 'Remove', onclick: async () => { await api(`/orders/${id}/items/${l.id}`, { method: 'DELETE' }); reopen(); } }, 'Remove')));
+
+  // Adding pieces: from your inventory for a sale, by number for a purchase.
+  const addBox = h('div', { class: 'col', style: { gap: '8px' } });
+  if (!o.stock_done) {
+    const found = h('div');
+    const q = h('input', { type: 'search', placeholder: isSale ? 'Find in your inventory: number, name or color' : 'Number or name, like 3001 or minifig head', 'aria-label': 'Find a piece' });
+    let t;
+    q.oninput = () => { clearTimeout(t); t = setTimeout(search, 250); };
+    async function search() {
+      const term = q.value.trim();
+      if (!term) { found.replaceChildren(); return; }
+      const rows = isSale ? await api('/items?q=' + encodeURIComponent(term)) : await api(`/search?q=${encodeURIComponent(term)}&limit=8`);
+      found.replaceChildren(h('table', { class: 'list' }, h('tbody', {}, rows.slice(0, 8).map((r) => {
+        const line = { qty: isSale ? 1 : 1, unit_price: '' };
+        let colorId = r.color_id ?? '';
+        return h('tr', {}, h('td', {}, img(isSale ? itemPic(r) : r.image_url)),
+          h('td', {}, h('div', { class: 'itemno' }, [isSale ? r.color_name : null, r.name || r.item_no].filter(Boolean).join(' ')), h('div', { class: 'sub2' }, isSale ? `${r.qty} in ${r.location || 'Unsorted'}` : `${kindLabel[r.kind]} ${r.item_no}`)),
+          !isSale && r.kind === 'part' ? h('td', {}, h('select', { 'aria-label': 'Color', onchange: (e) => { colorId = e.target.value; } }, h('option', { value: '' }, 'Color'), meta.colors.map((c) => h('option', { value: c.id }, c.name)))) : h('td', {}),
+          h('td', {}, h('input', { type: 'number', min: 1, max: isSale ? r.qty : undefined, value: 1, style: { width: '70px' }, 'aria-label': 'How many', oninput: (e) => { line.qty = Number(e.target.value) || 1; } })),
+          h('td', {}, h('input', { type: 'number', step: '0.01', min: 0, placeholder: 'Price each', style: { width: '100px' }, 'aria-label': 'Price each', oninput: (e) => { line.unit_price = e.target.value; } })),
+          h('td', {}, h('button', { class: 'btn primary sm', onclick: async () => {
+            const body = isSale ? { item_id: r.id, ...line } : { kind: r.kind, item_no: r.item_no, name: r.name, image_url: r.image_url, color_id: colorId === '' ? null : Number(colorId), ...line };
+            try { await api(`/orders/${id}/items`, { method: 'POST', body }); reopen(); } catch (e) { fail(e); }
+          } }, 'Add')));
+      }))));
+    }
+    addBox.append(h('h3', { style: { margin: 0 } }, 'Add pieces'), q, found);
+  }
+
+  openSheet(h('div', { class: 'col', style: { gap: '18px' } }, out,
+    h('div', {}, h('div', { class: 'row' }, h('h2', { style: { margin: 0 } }, `${isSale ? 'Sale' : 'Purchase'} ${o.order_no || '#' + o.id}`), statusChip(o)),
+      h('div', { class: 'muted small', style: { marginTop: '4px' } }, [o.platform, o.name, o.ordered_at].filter(Boolean).join(', '))),
+    h('ol', { class: 'order-steps' }, o.steps.map((s, i) => h('li', { class: i <= o.steps.indexOf(o.status) ? 'done' : '' }, orderMeta.status[s]))),
+    o.status === 'cancelled' ? h('p', { class: 'chip dmg' }, 'Cancelled') : h('div', { class: 'row' },
+      next ? h('button', { class: 'btn primary', disabled: !o.items.length, onclick: () => setStatus(next) }, stepLabel[next]) : h('span', { class: 'chip ok' }, 'Done'),
+      h('button', { class: 'btn ghost', onclick: () => { if (confirm('Cancel this order?' + (isSale && o.stock_done ? ' Its pieces go back into your inventory.' : ''))) setStatus('cancelled'); } }, 'Cancel order')),
+    isSale && !o.stock_done && o.items.length ? h('p', { class: 'small muted', style: { margin: 0 } }, `Pick list: ${o.picked} of ${o.items.length} lots picked. Tick each one as you take it out of its drawer.`) : null,
+    o.items.length ? h('table', { class: 'list order-lines' }, h('tbody', {}, o.items.map(lineRow))) : h('p', { class: 'muted', style: { margin: 0 } }, 'No pieces yet.'),
+    h('p', { class: 'small', style: { margin: 0 } }, `${plural(o.pieces, 'piece')} in ${plural(o.items.length, 'lot')}${o.subtotal ? `, ${money(o.subtotal)}` : ''}${o.shipping_cost ? ` plus ${money(o.shipping_cost)} shipping` : ''}.`),
+    addBox,
+    h('hr', { style: { margin: 0 } }),
+    h('h3', { style: { margin: 0 } }, 'Shipping'), shipBox,
+    h('h3', { style: { margin: 0 } }, 'Print'), printBox,
+    h('p', { class: 'small muted', style: { margin: 0 } }, 'The address label has your return address (Settings › Shipping), the address and a scannable tracking barcode. Buy postage from your carrier as usual.'),
+    h('div', {}, h('button', { class: 'btn danger sm', onclick: async () => { if (!confirm('Delete this order? Your inventory is not changed.')) return; await api('/orders/' + id, { method: 'DELETE' }); closeSheet(); done?.(); } }, 'Delete order'))));
+}
+
 views.wishlist = async (root) => {
   root.append(viewHead('Wishlist', 'Sets you want and the price you’d pay. Anything at or under your price is marked.',
     h('button', { class: 'btn', onclick: async (e) => { e.currentTarget.disabled = true; try { const r = await api('/wishlist/refresh', { method: 'POST' }); if (r.errors.length) toast(r.errors[0], true); go('wishlist'); } catch (er) { fail(er); } } }, 'Update prices')));
@@ -1156,11 +1384,14 @@ views.settings = async (root) => {
       h('p', { class: 'small muted', style: { margin: 0 } }, `Catalog from ${c.source || 'Rebrickable'}${c.built ? `, ${c.built}` : ''}. It uses BrickLink’s numbers for most parts. Each new version of the app brings the latest one.`),
       h('div', { class: 'callout col', style: { gap: '8px' } },
         h('b', {}, bl ? `BrickLink’s catalog is added (${bl.imported})` : 'Add BrickLink’s own catalog'),
-        bl ? note(`${num(bl.parts)} parts, ${num(bl.minifigs)} minifigs and ${num(bl.sets)} sets with BrickLink numbers, like sw0001 and 3626cpb0300. These come first in lookups.`)
+        bl ? note(`${num(bl.parts)} parts, ${num(bl.minifigs)} minifigs and ${num(bl.sets)} sets with BrickLink numbers, like sw0001 and 3626cpb0300. These come first in lookups. Anything you look up through the BrickLink API is added here too.`)
           : note('For BrickLink’s exact numbers, like sw0001 for minifigs and 3626cpb0300 for printed heads: sign in on bricklink.com, open ', link('https://www.bricklink.com/catalogDownload.asp', 'Catalog Download'), ', and download Parts, Minifigures and Sets as a Tab-Delimited File. Then add the files here.'),
         h('div', { class: 'row' },
           h('label', { class: 'btn sm' }, bl ? 'Add newer files' : 'Add BrickLink files', fileIn),
-          bl ? h('button', { class: 'btn ghost sm', onclick: async () => { await api('/catalog/bricklink', { method: 'DELETE' }); toast('BrickLink’s catalog removed. The built-in catalog is still there.'); renderCatalog(); } }, 'Remove') : null)));
+          bl ? h('button', { class: 'btn ghost sm', onclick: async () => { await api('/catalog/bricklink', { method: 'DELETE' }); toast('BrickLink’s catalog removed. The built-in catalog is still there.'); renderCatalog(); } }, 'Remove') : null)),
+      h('div', { class: 'row', style: { justifyContent: 'space-between' } },
+        note(`${num(meta.colors.length)} BrickLink colors.${meta.keys.bricklink ? '' : ' With your BrickLink keys (below), get BrickLink’s full, current list.'}`),
+        meta.keys.bricklink ? h('button', { class: 'btn sm', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { const r = await api('/catalog/bricklink/sync', { method: 'POST' }); await loadMeta(); toast(`Got ${r.colors} colors and ${r.categories} categories from BrickLink.`); renderCatalog(); } catch (er) { fail(er); } b.disabled = false; } }, 'Get colors from BrickLink') : null));
   }
   renderCatalog();
 
@@ -1185,6 +1416,10 @@ views.settings = async (root) => {
         h('div', { class: 'col' }, note('Recent sale prices for parts, sets and minifigs. ', link('https://www.bricklink.com/v2/api/register_consumer.page', 'Register'), ', then create an access token for IP address 0.0.0.0.'),
           h('div', { class: 'grid2', style: { gap: '12px' } }, key('bricklink_consumer_key', 'Consumer key'), key('bricklink_consumer_secret', 'Consumer secret')),
           h('div', { class: 'grid2', style: { gap: '12px' } }, key('bricklink_token', 'Token'), key('bricklink_token_secret', 'Token secret')))),
+      section('Shipping',
+        h('div', { class: 'col' }, note('Your return address, printed on address labels and packing slips.'),
+          fld('Your name or store name', h('input', { type: 'text', value: s.sender_name || '', oninput: (e) => { v.sender_name = e.target.value; } })),
+          fld('Return address', h('textarea', { rows: 3, placeholder: 'Street\nCity, State ZIP\nCountry', oninput: (e) => { v.sender_address = e.target.value; } }, s.sender_address || '')))),
       section('Preferences',
         h('div', { class: 'col' },
           fld('Currency', h('select', { style: { maxWidth: '160px' }, onchange: (e) => { v.currency = e.target.value; } }, ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'MXN', 'JPY', 'CHF', 'SEK', 'DKK', 'NOK', 'PLN', 'NZD'].map((c) => h('option', { selected: s.currency === c }, c)))),
@@ -1192,6 +1427,8 @@ views.settings = async (root) => {
           h('div', { class: 'grid3' }, ['minor', 'moderate', 'severe'].map((sev) => fld(`${sev[0].toUpperCase() + sev.slice(1)} damage, %`,
             h('input', { type: 'number', min: 0, max: 100, value: Math.round((s.damage_discounts?.[sev] ?? 0) * 100), oninput: (e) => { v.damage_discounts = { ...v.damage_discounts, [sev]: Number(e.target.value) / 100 }; } })))),
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.route_damaged, onchange: (e) => { v.route_damaged = e.target.checked; } }), 'Keep damaged pieces in the damaged area, apart from everything else'),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.group_condition !== false, onchange: (e) => { v.group_condition = e.target.checked; } }), 'Keep pieces in the same condition together (good with good, new with new)'),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: localStorage.getItem('keepScanPhoto') !== '0', onchange: (e) => { localStorage.setItem('keepScanPhoto', e.target.checked ? '1' : '0'); } }), 'Keep the photo I scan with each piece'),
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.auto_value, onchange: (e) => { v.auto_value = e.target.checked; } }), 'Look up the value when adding a piece'))),
       section('Backup',
         h('div', { class: 'col' },

@@ -98,7 +98,13 @@ function load() {
   for (const [no, name, pcs] of base.minifigs) add('minifig', { kind: 'minifig', item_no: no, name, pieces: pcs, source: 'Rebrickable' });
   for (const [no, name, year, theme, pcs] of base.sets) add('set', { kind: 'set', item_no: no, name, year, theme: topTheme(theme), subtheme: themeName(theme), pieces: pcs, source: 'Rebrickable' });
   const colors = new Map(base.colors.map(([id, name, rgb]) => [id, { name, rgb }]));
-  for (const [el, part, color] of base.elements) idx.element.set(String(el), { part, color: colors.get(color) || null });
+  idx.partColors = new Map();
+  for (const [el, part, color] of base.elements) {
+    idx.element.set(String(el), { part, color: colors.get(color) || null });
+    const k = part.toLowerCase();
+    if (!idx.partColors.has(k)) idx.partColors.set(k, new Set());
+    if (colors.get(color)) idx.partColors.get(k).add(colors.get(color).name);
+  }
   for (const k of KINDS) idx.list[k] = idx.list[k].filter(Boolean);
   index = idx;
   return idx;
@@ -182,6 +188,12 @@ export function catalogSearch(q, { kind = 'any', limit = 24 } = {}) {
   }
   scored.sort((a, b) => b[0] - a[0]);
   return scored.slice(0, limit).map(([, e]) => present(e));
+}
+
+/** BrickLink color ids a part is made in, from LEGO's element list. Empty if unknown. */
+export function colorsFor(no) {
+  const names = load().partColors.get(String(no || '').toLowerCase());
+  return names ? [...names].map((n) => colorByName(n)?.id).filter((id) => id != null) : [];
 }
 
 /** A name for a number, or null. */
@@ -276,6 +288,20 @@ export function importBrickLink(files) {
   fs.writeFileSync(p, JSON.stringify(user));
   index = null;
   return { added, stats: catalogStats() };
+}
+
+/** Keep an item looked up through the BrickLink API, so it's found offline next time. */
+export function rememberBrickLink(kind, no, name, category, year) {
+  if (!KINDS.includes(kind) || !no || !name) return;
+  const p = userCatalogPath();
+  if (!p) return;
+  const user = readUser() || { part: {}, minifig: {}, set: {}, categories: {} };
+  user[kind] ||= {};
+  if (user[kind][no]?.[0] === name) return;
+  user[kind][no] = [name, category || null, year || null];
+  user.imported ||= new Date().toISOString().slice(0, 10);
+  fs.writeFileSync(p, JSON.stringify(user));
+  index = null;
 }
 
 export function clearBrickLink() {

@@ -198,6 +198,44 @@ async function bl(path, query = {}) {
   return body.data;
 }
 
+async function blSend(method, path, payload) {
+  const url = BL + path;
+  const body = await getJson('BrickLink', url, { method, headers: { Authorization: bricklinkAuthHeader(method, url, {}), 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  if (body?.meta && body.meta.code !== 200) throw new ApiError('BrickLink', `${body.meta.message}: ${body.meta.description}`, body.meta.code);
+  return body.data;
+}
+
+// ---------- BrickLink catalog and orders ----------
+/** BrickLink's full color list: [{ id, name, hex, type }]. */
+export async function bricklinkColors() {
+  const d = await bl('/colors');
+  return d.map((c) => ({ id: c.color_id, name: c.color_name, hex: String(c.color_code || 'CCCCCC').toUpperCase(), type: c.color_type }));
+}
+/** BrickLink's categories: { id: name }. */
+export async function bricklinkCategories() {
+  const d = await bl('/categories');
+  return Object.fromEntries(d.map((c) => [String(c.category_id), c.category_name]));
+}
+/** The colors a part is made in, as BrickLink color ids. */
+export async function bricklinkKnownColors(itemNo) {
+  const d = await bl(`/items/PART/${encodeURIComponent(itemNo)}/colors`);
+  return d.map((c) => c.color_id);
+}
+/** Orders: direction 'in' (you sold) or 'out' (you bought). */
+export async function bricklinkOrders(direction = 'in') {
+  return bl('/orders', { direction });
+}
+export async function bricklinkOrder(id) {
+  const [order, batches] = await Promise.all([bl(`/orders/${id}`), bl(`/orders/${id}/items`)]);
+  return { order, items: (batches || []).flat() };
+}
+export async function bricklinkSetOrderStatus(id, status) {
+  return blSend('PUT', `/orders/${id}/status`, { field: 'status', value: status });
+}
+export async function bricklinkSetTracking(id, trackingNo, link, dateShipped) {
+  return blSend('PUT', `/orders/${id}`, { shipping: { tracking_no: trackingNo || '', tracking_link: link || '', date_shipped: dateShipped || new Date().toISOString() } });
+}
+
 const blType = (kind) => ({ set: 'SET', minifig: 'MINIFIG', part: 'PART' }[kind] || 'PART');
 const blNo = (kind, no) => (kind === 'set' ? withSetSuffix(no) : no);
 

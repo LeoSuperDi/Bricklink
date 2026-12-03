@@ -3,11 +3,14 @@ import multer from 'multer';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initDb, db, hydrate, getSetting, setSetting, isSecretKey, logActivity, flush } from './db.js';
-import { COLORS, colorById, colorByName, inferCategory, commonPartName, COLOR_FAMILIES, SIZE_CLASSES, BROAD_GROUPS, MINIFIG_TYPES } from './catalog.js';
+import { COLORS, colorGroups, colorById, colorByName, inferCategory, commonPartName, COLOR_FAMILIES, SIZE_CLASSES, BROAD_GROUPS, MINIFIG_TYPES } from './catalog.js';
+import { CONDITIONS } from './organizer.js';
 import { STRATEGIES, activeStrategy, suggestLocation, applyPlacement, planReorganize, applyReorganize, unitPath, adviseStrategies, pileReport, takeOut, PILE_BY, pileSettings } from './organizer.js';
 import * as api from './integrations.js';
 import { SHEETS, stickerList, stickersPdf, renameToNumbers } from './stickers.js';
-import { catalogFind, catalogResolve, catalogSearch, catalogStats, importBrickLink, clearBrickLink } from './partsdb.js';
+import * as orders from './orders.js';
+import { cachedImage, savePhoto, photoFile, removePhoto } from './images.js';
+import { rememberBrickLink, colorsFor, catalogFind, catalogResolve, catalogSearch, catalogStats, importBrickLink, clearBrickLink } from './partsdb.js';
 import { chat, resetChat, analyzePhoto, collectionSummary } from './claude.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -15,7 +18,7 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 
 
 const SETTING_KEYS = ['anthropic_key', 'rebrickable_key', 'brickeconomy_key', 'bricklink_consumer_key', 'bricklink_consumer_secret',
   'bricklink_token', 'bricklink_token_secret', 'currency', 'org_strategy', 'route_damaged', 'claude_model', 'claude_effort',
-  'damage_discounts', 'auto_value', 'auto_place', 'pile_by', 'pile_threshold'];
+  'damage_discounts', 'auto_value', 'auto_place', 'pile_by', 'pile_threshold', 'group_condition', 'sender_name', 'sender_address', 'label_size'];
 
 const ITEM_FIELDS = ['kind', 'item_no', 'name', 'color_id', 'color_name', 'category', 'theme', 'year', 'image_url', 'qty', 'condition',
   'sealed', 'damaged', 'damage_tags', 'damage_notes', 'damage_severity', 'storage_id', 'from_set', 'purchase_price', 'purchase_date',
@@ -44,9 +47,9 @@ function normalizeItem(b) {
   }
   if (item.color_id !== undefined && item.color_id !== null && item.color_id !== '') {
     item.color_id = Number(item.color_id);
-    if (!item.color_name) item.color_name = colorById(item.color_id)?.name ?? null;
+    if (!item.color_name) item.color_name = colorList().find((c) => c.id === item.color_id)?.name ?? colorById(item.color_id)?.name ?? null;
   } else if (item.color_name && item.color_id === undefined) {
-    item.color_id = colorByName(item.color_name)?.id ?? null;
+    item.color_id = colorList().find((c) => c.name.toLowerCase() === String(item.color_name).toLowerCase())?.id ?? colorByName(item.color_name)?.id ?? null;
   }
   if (item.color_id === '') item.color_id = null;
   if (item.qty !== undefined) item.qty = Math.max(0, parseInt(item.qty, 10) || 0);
@@ -54,6 +57,23 @@ function normalizeItem(b) {
   for (const j of ['damage_tags', 'tags', 'external']) if (item[j] !== undefined && typeof item[j] !== 'string') item[j] = JSON.stringify(item[j]);
   for (const b2 of ['sealed', 'damaged']) if (item[b2] !== undefined) item[b2] = item[b2] ? 1 : 0;
   return item;
+}
+
+// Add an item and file it where the organizer says (unless a place is given or place=false).
+function addAndPlace(input) {
+  const body = { ...input };
+  const place = body.place !== false && !body.storage_id;
+  delete body.place;
+  let suggestion = null;
+  if (place) {
+    const probe = normalizeItem(body);
+    if (probe.kind === 'part' && !probe.category) probe.category = inferCategory(probe.name);
+    suggestion = suggestLocation({ kind: 'part', qty: 1, ...probe });
+    if (suggestion.unit) body.storage_id = suggestion.unit.id;
+  }
+  const { id, merged } = insertItem(body);
+  if (suggestion?.unit) applyPlacement(id, suggestion);
+  return { id, merged, suggestion };
 }
 
 function insertItem(b) {
@@ -100,10 +120,19 @@ function storageTree() {
   const units = db.all(`SELECT u.*, (SELECT COUNT(*) FROM items i WHERE i.storage_id=u.id) lots,
     (SELECT COALESCE(SUM(qty),0) FROM items i WHERE i.storage_id=u.id) pieces,
     (SELECT COUNT(*) FROM storage_units c WHERE c.parent_id=u.id) children,
-    (SELECT GROUP_CONCAT(cid) FROM (SELECT DISTINCT COALESCE(i.color_id, -1) cid FROM items i WHERE i.storage_id=u.id LIMIT 12)) colors
+    (SELECT GROUP_CONCAT(cid) FROM (SELECT DISTINCT COALESCE(i.color_id, -1) cid FROM items i WHERE i.storage_id=u.id LIMIT 12)) colors,
+    (SELECT GROUP_CONCAT(image_url, '|') FROM (SELECT image_url FROM items i WHERE i.storage_id=u.id AND image_url IS NOT NULL ORDER BY qty DESC LIMIT 3)) pics
     FROM storage_units u ORDER BY sort_order, id`).map(hydrate);
   for (const u of units) u.path = unitPath(u.id);
   return units;
+}
+
+// BrickLink's own color list once synced, else the built-in one.
+function colorList() {
+  const bl = getSetting('bricklink_colors');
+  if (!Array.isArray(bl) || !bl.length) return COLORS;
+  const common = new Set(COLORS.filter((c) => c.common).map((c) => c.id));
+  return bl.map((c) => ({ id: c.id, name: c.name, hex: c.hex, common: common.has(c.id) }));
 }
 
 function maskSecret(v) { return v ? `••••${String(v).slice(-4)}` : ''; }
@@ -116,7 +145,10 @@ export function createApp() {
   // ---------- meta & settings ----------
   app.get('/api/meta', (req, res) => {
     res.json({
-      colors: COLORS,
+      colors: colorList(),
+      color_groups: colorGroups(colorList()).map((g) => ({ family: g.family, ids: g.colors.map((c) => c.id) })),
+      conditions: CONDITIONS,
+      group_condition: getSetting('group_condition', true) !== false,
       strategies: Object.entries(STRATEGIES).map(([id, s]) => ({ id, label: s.label, description: s.description, best_for: s.best_for, pros: s.pros, cons: s.cons, storage: s.storage })),
       strategy: activeStrategy(),
       pile: { ...pileSettings(), options: PILE_BY },
@@ -196,6 +228,10 @@ export function createApp() {
     }
     await Promise.all(tasks);
     const s = out.sources;
+    if (s.bricklink?.name) {
+      const cats = getSetting('bricklink_categories') || {};
+      rememberBrickLink(kind, no, s.bricklink.name, cats[String(s.bricklink.category_id)] || null, s.bricklink.year);
+    }
     const local = catalogInfo(kind, no);
     if (local?.source) out.sources.catalog = local;
     out.name = s.brickeconomy?.name || s.bricklink?.name || s.rebrickable?.name || local?.name || null;
@@ -234,6 +270,75 @@ export function createApp() {
   });
   app.delete('/api/catalog/bricklink', (req, res) => res.json(clearBrickLink()));
 
+  // ---------- pictures ----------
+  // Catalog pictures go through a local cache: fast, and they keep working offline.
+  app.get('/api/img', ah(async (req, res) => {
+    const hit = await cachedImage(String(req.query.u || ''));
+    if (!hit) return res.status(404).end();
+    res.set('Cache-Control', 'public, max-age=604800').type(hit.type).sendFile(hit.file);
+  }));
+  app.get('/api/items/:id/photo', (req, res) => {
+    const f = photoFile(req.params.id);
+    if (!f) return res.status(404).end();
+    res.set('Cache-Control', 'no-cache').sendFile(f);
+  });
+  app.post('/api/items/:id/photo', upload.single('image'), (req, res) => {
+    if (!req.file) return res.status(400).json({ error: 'No photo uploaded' });
+    if (!getItem(req.params.id)) return res.status(404).json({ error: 'Not found' });
+    savePhoto(req.params.id, req.file.buffer, req.file.mimetype);
+    res.json(getItem(req.params.id));
+  });
+  app.delete('/api/items/:id/photo', (req, res) => { removePhoto(req.params.id); res.json({ ok: true }); });
+
+  // ---------- BrickLink catalog through the API ----------
+  // The full BrickLink color list (needs BrickLink keys); stored so it works offline afterwards.
+  app.post('/api/catalog/bricklink/sync', ah(async (req, res) => {
+    const [colors, categories] = await Promise.all([api.bricklinkColors(), api.bricklinkCategories()]);
+    setSetting('bricklink_colors', colors);
+    setSetting('bricklink_categories', categories);
+    logActivity('catalog', `Got ${colors.length} colors and ${Object.keys(categories).length} categories from BrickLink`);
+    res.json({ colors: colors.length, categories: Object.keys(categories).length });
+  }));
+  // Which colors a part comes in: BrickLink when keys are set, else the built-in catalog.
+  app.get('/api/catalog/colors/:no', ah(async (req, res) => {
+    if (getSetting('bricklink_consumer_key') && getSetting('bricklink_token')) {
+      try { return res.json({ source: 'BrickLink', ids: await api.bricklinkKnownColors(req.params.no) }); } catch { /* fall back */ }
+    }
+    res.json({ source: 'catalog', ids: colorsFor(req.params.no) });
+  }));
+
+  // ---------- orders ----------
+  const receiveLine = (l) => {
+    const r = addAndPlace({ kind: l.kind, item_no: l.item_no, name: l.name, color_id: l.color_id, color_name: l.color_name, condition: l.condition, qty: l.qty, purchase_price: l.unit_price, image_url: l.image_url, source: 'order' });
+    return { location: getItem(r.id)?.location || null, reason: r.suggestion?.reason || null };
+  };
+  app.get('/api/orders', (req, res) => res.json(orders.listOrders({ direction: req.query.direction, status: req.query.status })));
+  app.get('/api/orders/meta', (req, res) => res.json({ carriers: orders.CARRIER_NAMES, labels: orders.LABEL_SIZES, status: orders.STATUS_LABEL, sale_steps: orders.SALE_STEPS, purchase_steps: orders.PURCHASE_STEPS }));
+  app.post('/api/orders', (req, res) => res.json(orders.createOrder(req.body || {})));
+  app.post('/api/orders/sync/bricklink', ah(async (req, res) => res.json(await orders.syncBrickLink())));
+  app.get('/api/orders/:id', (req, res) => { const o = orders.getOrder(req.params.id); if (!o) return res.status(404).json({ error: 'Not found' }); res.json(o); });
+  app.put('/api/orders/:id', (req, res) => res.json(orders.updateOrder(req.params.id, req.body || {})));
+  app.delete('/api/orders/:id', (req, res) => { orders.deleteOrder(req.params.id); res.json({ ok: true }); });
+  app.post('/api/orders/:id/items', (req, res) => res.json(orders.addLine(req.params.id, req.body || {})));
+  app.put('/api/orders/:id/items/:line', (req, res) => res.json(orders.updateLine(req.params.id, req.params.line, req.body || {})));
+  app.delete('/api/orders/:id/items/:line', (req, res) => res.json(orders.removeLine(req.params.id, req.params.line)));
+  app.post('/api/orders/:id/status', ah(async (req, res) => {
+    const r = orders.setStatus(req.params.id, req.body.status, { receive: receiveLine });
+    let bricklink = null;
+    if (r.order.platform === 'BrickLink' && req.body.push !== false) {
+      bricklink = await orders.pushToBrickLink(r.order.id).then(() => 'updated').catch((e) => `not updated: ${e.message}`);
+    }
+    res.json({ ...r, bricklink });
+  }));
+  app.get('/api/orders/:id/label.pdf', (req, res) => {
+    res.type('application/pdf').set('Content-Disposition', `inline; filename="label-${req.params.id}.pdf"`);
+    orders.addressLabelPdf(res, req.params.id, req.query.size);
+  });
+  app.get('/api/orders/:id/slip.pdf', ah(async (req, res) => {
+    res.type('application/pdf').set('Content-Disposition', `inline; filename="packing-slip-${req.params.id}.pdf"`);
+    await orders.packingSlipPdf(res, req.params.id);
+  }));
+
   // ---------- items ----------
   app.get('/api/items', (req, res) => {
     const where = []; const p = [];
@@ -268,18 +373,7 @@ export function createApp() {
 
   // Add an item. If place=true (default) it's placed where the organizer says.
   app.post('/api/items', ah(async (req, res) => {
-    const body = { ...req.body };
-    const place = body.place !== false && !body.storage_id;
-    delete body.place;
-    let suggestion = null;
-    if (place) {
-      const probe = normalizeItem(body);
-      if (probe.kind === 'part' && !probe.category) probe.category = inferCategory(probe.name);
-      suggestion = suggestLocation({ kind: 'part', qty: 1, ...probe });
-      if (suggestion.unit) body.storage_id = suggestion.unit.id;
-    }
-    const { id, merged } = insertItem(body);
-    if (suggestion?.unit) applyPlacement(id, suggestion);
+    const { id, merged, suggestion } = addAndPlace(req.body);
     const item = getItem(id);
     logActivity('add', `Added ${item.qty}x ${item.color_name ? item.color_name + ' ' : ''}${item.name || item.item_no} to ${item.location || 'Unsorted'}`);
     let value = null;
@@ -551,6 +645,7 @@ export function createApp() {
       storage_units: db.all('SELECT * FROM storage_units'), items: db.all('SELECT * FROM items'),
       wishlist: db.all('SELECT * FROM wishlist'), price_history: db.all('SELECT * FROM price_history'),
       portfolio_snapshots: db.all('SELECT * FROM portfolio_snapshots'),
+      orders: db.all('SELECT * FROM orders'), order_items: db.all('SELECT * FROM order_items'),
     });
   });
 
@@ -581,8 +676,9 @@ export function createApp() {
     const data = req.body || {};
     if (!Array.isArray(data.items)) return res.status(400).json({ error: 'Not a BrickVault export file' });
     db.transaction(() => {
-      if (data.replace) { db.run('DELETE FROM items'); db.run('DELETE FROM storage_units'); db.run('DELETE FROM wishlist'); }
+      if (data.replace) { db.run('DELETE FROM orders'); db.run('DELETE FROM items'); db.run('DELETE FROM storage_units'); db.run('DELETE FROM wishlist'); }
       const idMap = new Map();
+      const itemMap = new Map();
       const units = [...(data.storage_units || [])].sort((a, b) => (a.parent_id ? 1 : 0) - (b.parent_id ? 1 : 0) || a.id - b.id);
       // Insert parents before children.
       const pending = [...units];
@@ -590,16 +686,30 @@ export function createApp() {
       while (pending.length && guard++ < 10000) {
         const u = pending.shift();
         if (u.parent_id && !idMap.has(u.parent_id)) { pending.push(u); continue; }
-        const r = db.run(`INSERT INTO storage_units(name,type,parent_id,capacity,accepts,rule,slot_key,slot_strategy,is_damaged_bin,color,notes,sort_order)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, u.name, u.type, u.parent_id ? idMap.get(u.parent_id) : null, u.capacity || 0, u.accepts || 'parts',
-        u.rule ?? null, u.slot_key ?? null, u.slot_strategy ?? null, u.is_damaged_bin ? 1 : 0, u.color ?? null, u.notes ?? null, u.sort_order || 0);
+        const r = db.run(`INSERT INTO storage_units(name,type,parent_id,capacity,accepts,rule,slot_key,slot_strategy,is_damaged_bin,color,notes,sort_order,strategy)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, u.name, u.type, u.parent_id ? idMap.get(u.parent_id) : null, u.capacity || 0, u.accepts || 'parts',
+        u.rule ?? null, u.slot_key ?? null, u.slot_strategy ?? null, u.is_damaged_bin ? 1 : 0, u.color ?? null, u.notes ?? null, u.sort_order || 0, u.strategy ?? null);
         idMap.set(u.id, r.lastInsertRowid);
       }
       for (const i of data.items) {
         const { id, created_at, updated_at, ...rest } = i;
         rest.storage_id = i.storage_id ? idMap.get(i.storage_id) ?? null : null;
-        const cols = Object.keys(rest).filter((c) => ITEM_FIELDS.includes(c));
-        db.run(`INSERT INTO items(${cols.join(',')}) VALUES(${cols.map(() => '?').join(',')})`, ...cols.map((c) => rest[c]));
+        const cols = Object.keys(rest).filter((c) => ITEM_FIELDS.includes(c) || c === 'photo');
+        itemMap.set(id, db.run(`INSERT INTO items(${cols.join(',')}) VALUES(${cols.map(() => '?').join(',')})`, ...cols.map((c) => rest[c])).lastInsertRowid);
+      }
+      const orderMap = new Map();
+      for (const o of data.orders || []) {
+        const { id, ...rest } = o;
+        const cols = Object.keys(rest);
+        orderMap.set(id, db.run(`INSERT INTO orders(${cols.join(',')}) VALUES(${cols.map(() => '?').join(',')})`, ...cols.map((c) => rest[c])).lastInsertRowid);
+      }
+      for (const l of data.order_items || []) {
+        const { id, ...rest } = l;
+        if (!orderMap.has(rest.order_id)) continue;
+        rest.order_id = orderMap.get(rest.order_id);
+        rest.item_id = rest.item_id ? itemMap.get(rest.item_id) ?? null : null;
+        const cols = Object.keys(rest);
+        db.run(`INSERT INTO order_items(${cols.join(',')}) VALUES(${cols.map(() => '?').join(',')})`, ...cols.map((c) => rest[c]));
       }
       for (const w of data.wishlist || []) {
         db.run('INSERT INTO wishlist(kind,item_no,name,image_url,target_price,current_price,retail_price,retiring,notes) VALUES(?,?,?,?,?,?,?,?,?)',

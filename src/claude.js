@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { db, hydrate, getSetting, logActivity } from './db.js';
 import { suggestLocation, applyPlacement, unitPath, STRATEGIES, activeStrategy, adviseStrategies, pileReport } from './organizer.js';
 import { catalogSearch, catalogResolve } from './partsdb.js';
+import { listOrders, getOrder } from './orders.js';
 import { lookupValue } from './integrations.js';
 
 const DEFAULT_MODEL = 'claude-opus-5-5';
@@ -77,6 +78,11 @@ const TOOLS = [
     name: 'search_catalog',
     description: 'Search the built-in LEGO catalog (every part, minifig and set, plus LEGO element ids) by number or by words in the name. Works offline. Use it to identify what a number is or to find the number for something described in words.',
     input_schema: { type: 'object', properties: { query: { type: 'string', description: 'A part/set/minifig number, a LEGO element id, or words like "plate 1x2" or "minifig head smile".' }, kind: { type: 'string', enum: ['any', 'part', 'minifig', 'set'] } }, required: ['query'] },
+  },
+  {
+    name: 'get_orders',
+    description: 'Sales and purchases: status, buyer or seller, tracking, and for one order its lines with the drawer to pick each piece from. Give order_id for one order, or direction/status to list.',
+    input_schema: { type: 'object', properties: { order_id: { type: 'integer' }, direction: { type: 'string', enum: ['sale', 'purchase'] }, status: { type: 'string', description: '"open" for everything not yet delivered, received or cancelled, or a status like shipped.' } } },
   },
   {
     name: 'mixed_bin_status',
@@ -170,6 +176,9 @@ async function runTool(name, input) {
       const exact = catalogResolve(input.query, input.kind || 'any');
       return { exact, matches: catalogSearch(input.query, { kind: input.kind || 'any', limit: 15 }) };
     }
+    case 'get_orders':
+      if (input.order_id) return getOrder(input.order_id) || { error: `No order ${input.order_id}` };
+      return listOrders({ direction: input.direction, status: input.status }).slice(0, 50).map((o) => ({ id: o.id, direction: o.direction, platform: o.platform, order_no: o.order_no, status: o.status, name: o.name, pieces: o.pieces, total: o.total, tracking: o.tracking }));
     case 'mixed_bin_status':
       return pileReport();
     case 'sorting_advice':

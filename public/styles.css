@@ -354,3 +354,43 @@ table.zones select, table.zones input { width: auto; max-width: 260px; }
 .cabinet.damaged .cabinet-frame { background: #b98d87; }
 .explain .pile-settings { margin-top: 18px; padding-top: 16px; border-top: 1px solid rgba(27,42,58,.15); }
 .explain .pile-settings h3 { margin: 0 0 12px; }
+
+/* Color picker: families in rows, light to dark */
+.cpick { display: grid; gap: 10px; }
+.cpick-find { max-width: 220px; }
+.cpick-body { display: grid; gap: 7px; max-height: 340px; overflow-y: auto; padding-right: 4px; }
+.cpick-row { display: grid; grid-template-columns: 96px 1fr; gap: 10px; align-items: start; }
+.cpick-row .fam { font-size: 12px; font-weight: 600; color: var(--ink-2); padding-top: 5px; line-height: 1.2; }
+.cpick-note { margin: 0; }
+.cpick .sws { display: flex; flex-wrap: wrap; gap: 5px; }
+.cpick .sw { width: 24px; height: 24px; border-radius: 6px; border: 1px solid rgba(27,42,58,.25); background: var(--c); padding: 0; cursor: pointer; position: relative; }
+.cpick .sw.trans { background: linear-gradient(135deg, var(--c) 0 50%, color-mix(in srgb, var(--c) 45%, #fff) 50% 100%); }
+.cpick .sw.metal { background: linear-gradient(160deg, color-mix(in srgb, var(--c) 55%, #fff) 0%, var(--c) 45%, color-mix(in srgb, var(--c) 70%, #000) 100%); }
+.cpick .sw:hover { transform: translateY(-1px); box-shadow: 0 2px 0 rgba(27,42,58,.25); }
+.cpick .sw.on { outline: 3px solid var(--ink); outline-offset: 2px; }
+.cpick .sw:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+img.thumb.sm { width: 28px; height: 28px; }
+img.thumb.photo { border: 2px solid var(--yellow); }
+.drawer .pics { display: flex; gap: 3px; margin-top: 4px; }
+.drawer img.mini { width: 26px; height: 26px; object-fit: contain; background: #fff; border-radius: 4px; }
+
+/* Orders */
+.order-steps { display: flex; gap: 0; padding: 0; margin: 0; list-style: none; counter-reset: step; }
+.order-steps li { flex: 1; position: relative; padding-top: 22px; font-size: 13px; font-weight: 600; color: var(--gray-dark); text-align: center; }
+.order-steps li::before { content: ''; position: absolute; top: 4px; left: 50%; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; border: 2px solid var(--gray); z-index: 1; }
+.order-steps li::after { content: ''; position: absolute; top: 10px; left: -50%; width: 100%; height: 2px; background: var(--gray); }
+.order-steps li:first-child::after { display: none; }
+.order-steps li.done { color: var(--ink); }
+.order-steps li.done::before { background: var(--yellow); border-color: var(--ink); }
+.order-steps li.done::after { background: var(--ink); }
+.order-lines tr.picked td { opacity: .5; }
+.order-lines tr.picked td:first-child { opacity: 1; }
+.chip.status-shipped, .chip.status-packed { background: #fff6d6; color: #7a5b00; }
+.chip.status-delivered, .chip.status-received { background: #e8f3ec; color: var(--green); }
+.chip.status-cancelled { background: #fdf0ee; color: var(--red); }
+.chip.status-paid { background: #e6eef8; color: var(--blue); }
+.order-lines td { vertical-align: middle; }
+.order-lines td.where { width: 38%; }
+.order-lines .itemno { line-height: 1.3; }
+.order-lines td:first-child, .order-lines td:last-child { width: 1%; white-space: nowrap; }
+.order-lines td.where { width: 34%; }

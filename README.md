@@ -60,6 +60,16 @@ BrickVault ships with a full catalog of parts, minifigs and sets, plus LEGO elem
 
 BrickLink doesn't let apps download its catalog without your BrickLink sign-in, so to get BrickLink's exact numbers too (like `sw0001` for minifigs and `3626cpb0300` for printed heads): sign in on bricklink.com, open [Catalog Download](https://www.bricklink.com/catalogDownload.asp), download Parts, Minifigures and Sets as a **Tab-Delimited File** (XML works too), and add the files in **Settings › Parts catalog**. BrickLink's numbers then come first in every lookup.
 
+With BrickLink keys (below), the app also uses BrickLink's API: **Get colors from BrickLink** in Settings loads BrickLink's full, current color list, every lookup is saved to your BrickLink catalog, and Scan & add shows the colors each part was actually made in.
+
+### Colors
+
+The color picker is sorted by family (white, grays, black, reds and pinks, oranges, yellows, greens, blues, purples, earth tones, transparent, metallic, special), light to dark within each family. Once you type a part number it shows only the colors that part was made in. **Show all colors** shows all 118 BrickLink colors, and you can search them by name.
+
+### Pictures
+
+Parts, minifigs and sets show BrickLink's picture in the right color, in Scan & add, Inventory, the drawers on the Storage page, move lists and orders. Pictures are saved on your Mac after the first time, so they also work offline. You can add your own photo to any piece (Inventory, then the piece, then **Add my photo**), and the photo you scanned is kept unless you turn that off in Settings.
+
 ---
 
 ## How the organizer works
@@ -87,9 +97,20 @@ BrickLink doesn't let apps download its catalog without your BrickLink sign-in, 
    4. If a drawer is already labeled for that group and has room, it goes there. With mixed bins, everything else goes in the mixed bin.
    5. Otherwise, the next empty drawer gets labeled for that group (including when the last one fills up).
    If cabinets have their own rules, steps 4 and 5 try the most specific cabinet that takes the piece first.
+   Pieces in the same condition stay together: "Plates, good condition" and "Plates, new" get their own drawers, and pieces marked plain "used" go in the main drawer. Conditions are New, Like new, Good, Fair, Poor and Used. You can turn this off in Settings.
 4. **Use different styles for different cabinets** (optional). Each cabinet can have its own sorting style and take only certain pieces: a size, a kind of part, a color family, a category or a theme. For example, a small-parts case that takes only tiny pieces and sorts them by exact part, next to a big cabinet sorted by category. A piece goes to the most specific cabinet that takes it.
 5. **Switch styles any time.** BrickVault shows a printable list of what to move, and it keeps each group in the drawer where most of it already is, so you move as little as possible.
 6. **Print numbered stickers** from Storage, then Print stickers. You get a PDF for Avery 5160, 5167 and 5163 (US Letter), Avery L7160 and L7651 (A4), or plain paper with cut lines. Number drawers by their names (A1), by counting up (1, 2, 3) or by cabinet and drawer (1-01), and optionally rename the drawers in the app to match. Each sticker can show what goes in the drawer, which cabinet it's in and dots for the colors inside. You can skip stickers you've already used on a sheet. Print at 100% scale.
+
+## Orders, tracking and labels
+
+The **Orders** tab keeps track of what you sell and what you buy.
+
+- **Sales** go through New, Paid, Packed, Shipped and Delivered. Each order has a pick list showing which drawer each piece is in, with a box to tick as you take it out. When the order ships, the pieces come out of your inventory (once, even if you go back a step), and cancelling a shipped order puts them back.
+- **Purchases** go through Ordered, Shipped and Received. When you mark one received, every piece is added to your inventory and you get the list of which drawer each goes in.
+- **Tracking**: type the tracking number and the carrier is worked out from it (UPS, USPS, FedEx, DHL, Royal Mail, Canada Post, Correos de México), with a link to track it. Anything else links to 17TRACK.
+- **Labels**: print an address label with your return address (Settings › Shipping), the buyer's name and address, and a scannable barcode of the tracking number. Sizes: 4 × 6 in thermal label, US Letter, A4, or Avery 5163. You can also print a packing slip with pictures and the drawer each piece comes from. These are address labels, not postage: buy postage from your carrier as usual.
+- **BrickLink**: with BrickLink keys, **Get BrickLink orders** brings in your BrickLink orders and matches each piece to your inventory. Changing a BrickLink order's status or tracking number in BrickVault also updates it on BrickLink.
 
 ## Other features
 

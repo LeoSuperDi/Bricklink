@@ -142,7 +142,20 @@ export function activeStrategy() {
   return STRATEGIES[s] ? s : 'category';
 }
 
+// Conditions. Plain "used" is the everyday case; any other condition can get drawers of its own.
+export const CONDITIONS = { new: 'New', like_new: 'Like new', good: 'Good', fair: 'Fair', poor: 'Poor', used: 'Used' };
+export const groupByCondition = () => getSetting('group_condition', true) !== false;
+export function conditionLabel(c) { return CONDITIONS[c] || 'Used'; }
+function conditionSuffix(item) {
+  const c = item.condition || 'used';
+  if (c === 'used' || !CONDITIONS[c] || item.kind === 'set' || !groupByCondition()) return '';
+  return c === 'new' ? ', new' : `, ${CONDITIONS[c].toLowerCase()} condition`;
+}
+
 export function slotKey(item, strategy = activeStrategy()) {
+  return baseSlotKey(item, strategy) + conditionSuffix(item);
+}
+function baseSlotKey(item, strategy) {
   // Sets and minifigs are never mixed into part drawers; key them by theme unless a set/theme strategy is used.
   if (item.kind !== 'part' && !['set', 'theme'].includes(strategy) && !(strategy === 'figures' && item.kind === 'minifig')) {
     const what = item.kind === 'set' ? 'sets' : item.kind === 'minifig' ? 'minifigs' : 'other items';
@@ -169,7 +182,7 @@ function ruleMatches(rule, item, key) {
     theme: (v) => (item.theme || '').toLowerCase() === v.toLowerCase(),
     kind: (v) => item.kind === v,
     from_set: (v) => (item.from_set || '').toLowerCase() === v.toLowerCase(),
-    condition: (v) => item.condition === v,
+    condition: (v) => [item.condition || 'used', conditionLabel(item.condition)].some((x) => x.toLowerCase() === v.toLowerCase()),
     name_contains: (v) => (item.name || '').toLowerCase().includes(v.toLowerCase()),
     slot_key: (v) => key.toLowerCase() === v.toLowerCase(),
     size: (v) => sizeClass(item.name).toLowerCase().startsWith(v.toLowerCase()),
@@ -294,13 +307,15 @@ export function suggestLocation(item, { strategy = activeStrategy(), excludeItem
   // 2. Same part + color already stored in this area: keep the lot together.
   const twins = db.all(`SELECT DISTINCT i.storage_id FROM items i
     WHERE i.kind = ? AND lower(i.item_no) = lower(?) AND COALESCE(i.color_id, -1) = COALESCE(?, -1)
-      AND i.damaged = ? AND i.storage_id IS NOT NULL AND i.id IS NOT ?`,
-  item.kind, item.item_no, item.color_id ?? null, item.damaged ? 1 : 0, excludeItemId);
+      AND i.damaged = ? AND i.storage_id IS NOT NULL AND i.id IS NOT ?
+      AND (? = 0 OR COALESCE(i.condition, 'used') = ?)`,
+  item.kind, item.item_no, item.color_id ?? null, item.damaged ? 1 : 0, excludeItemId, groupByCondition() ? 1 : 0, item.condition || 'used');
   for (const t of twins) {
     const unit = units.find((u) => u.id === t.storage_id);
     if (unit && hasRoom(unit, qty, excludeItemId)) {
       if (unit._strategy === 'pile' && unit.slot_key === MIXED && unit.slot_strategy === 'pile') return out(unit, 'mixed', pileReason(item, unit, qty, excludeItemId), MIXED);
-      return out(unit, 'merge', 'You already keep this piece in this color here.');
+      return out(unit, 'merge', groupByCondition() && (item.condition || 'used') !== 'used'
+        ? `You already keep this piece in this color and condition here.` : 'You already keep this piece in this color here.');
     }
   }
 
@@ -373,7 +388,7 @@ export function pileReport() {
     const groups = new Map();
     for (const i of db.all('SELECT * FROM items WHERE storage_id = ?', b.id).map(hydrate)) {
       const k = slotKey(i, 'pile');
-      const g = groups.get(k) || { key: k, pcs: 0, lots: 0 };
+      const g = groups.get(k) || { key: k, pcs: 0, lots: 0, image_url: i.image_url };
       g.pcs += i.qty || 1; g.lots += 1; groups.set(k, g);
     }
     const list = [...groups.values()].sort((a, c) => c.pcs - a.pcs).map((g) => {
@@ -493,7 +508,7 @@ export function planReorganize(strategy) {
     load.set(target.id, (load.get(target.id) || 0) + qty);
     if (target.id !== item.storage_id) {
       moves.push({
-        item_id: item.id, item_no: item.item_no, name: item.name, color_name: item.color_name, qty,
+        item_id: item.id, item_no: item.item_no, name: item.name, color_name: item.color_name, qty, image_url: item.image_url,
         from_id: item.storage_id, from: item.storage_id ? unitPath(item.storage_id) : 'Unsorted',
         to_id: target.id, to: unitPath(target.id), key: why,
       });

@@ -1,24 +1,41 @@
 // Offline catalog knowledge: common BrickLink colors and part-category inference.
 // Full color/category lists come from Rebrickable when a key is configured.
 
+// BrickLink's colors, with BrickLink's color ids (used for BrickLink images, prices and XML).
+// `common` marks the everyday ones shown first in the color picker.
+const COMMON_COLORS = new Set([11, 1, 86, 85, 5, 3, 7, 6, 88, 2, 69, 4, 36, 34, 80, 63, 153, 156, 42, 62, 59, 47, 104, 24, 89, 157, 154, 103, 110, 68, 28, 90, 150, 120, 115, 95, 77, 12, 17, 19, 15, 14, 20, 18, 16, 13, 0]);
 export const COLORS = [
-  [11, 'Black', '212121'], [1, 'White', 'FFFFFF'], [86, 'Light Bluish Gray', 'A0A5A9'],
-  [85, 'Dark Bluish Gray', '6C6E68'], [5, 'Red', 'C91A09'], [3, 'Yellow', 'F2CD37'],
-  [7, 'Blue', '0055BF'], [6, 'Green', '237841'], [88, 'Reddish Brown', '582A12'],
-  [2, 'Tan', 'E4CD9E'], [69, 'Dark Tan', '958A73'], [4, 'Orange', 'FE8A18'],
-  [36, 'Bright Green', '4B9F4A'], [34, 'Lime', 'BBE90B'], [80, 'Dark Green', '184632'],
-  [63, 'Dark Blue', '0A3463'], [153, 'Dark Azure', '078BC9'], [156, 'Medium Azure', '36AEBF'],
-  [42, 'Medium Blue', '5A93DB'], [62, 'Bright Light Blue', '9FC3E9'], [59, 'Dark Red', '720E0F'],
-  [47, 'Dark Pink', 'C870A0'], [104, 'Bright Pink', 'E4ADC8'], [24, 'Purple', '81007B'],
-  [89, 'Dark Purple', '3F3691'], [157, 'Medium Lavender', 'AC78BA'], [154, 'Lavender', 'E1D5ED'],
-  [103, 'Bright Light Yellow', 'FFF03A'], [110, 'Bright Light Orange', 'F8BB3D'],
-  [68, 'Dark Orange', 'A95500'], [28, 'Nougat', 'D09168'], [90, 'Light Nougat', 'F6D7B3'],
-  [150, 'Medium Nougat', 'AA7D55'], [120, 'Dark Brown', '352100'], [115, 'Pearl Gold', 'AA7F2E'],
-  [95, 'Flat Silver', '898788'], [77, 'Pearl Dark Gray', '575857'], [12, 'Trans-Clear', 'FCFCFC'],
-  [17, 'Trans-Red', 'C91A09'], [19, 'Trans-Yellow', 'F5CD2F'], [15, 'Trans-Dark Blue', '0020A0'],
-  [14, 'Trans-Light Blue', 'AEEFEC'], [20, 'Trans-Green', '84B68D'], [18, 'Trans-Neon Orange', 'FF800D'],
-  [16, 'Trans-Neon Green', 'F8F184'], [13, 'Trans-Black', '635F52'], [0, '(Not Applicable)', 'CCCCCC'],
-].map(([id, name, hex]) => ({ id, name, hex }));
+  [1, 'White', 'FFFFFF'], [2, 'Tan', 'E4CD9E'], [3, 'Yellow', 'F2CD37'], [4, 'Orange', 'FE8A18'],
+  [5, 'Red', 'C91A09'], [6, 'Green', '237841'], [7, 'Blue', '0055BF'], [8, 'Brown', '583927'],
+  [9, 'Light Gray', '9BA19D'], [10, 'Dark Gray', '6D6E5C'], [11, 'Black', '05131D'], [12, 'Trans-Clear', 'FCFCFC'],
+  [13, 'Trans-Black', '635F52'], [14, 'Trans-Dark Blue', '0020A0'], [15, 'Trans-Light Blue', 'AEEFEC'], [16, 'Trans-Neon Green', 'F8F184'],
+  [17, 'Trans-Red', 'C91A09'], [18, 'Trans-Neon Orange', 'FF800D'], [19, 'Trans-Yellow', 'F5CD2F'], [20, 'Trans-Green', '84B68D'],
+  [21, 'Chrome Gold', 'BBA53D'], [22, 'Chrome Silver', 'E0E0E0'], [23, 'Pink', 'FC97AC'], [24, 'Purple', '81007B'],
+  [25, 'Salmon', 'F2705E'], [26, 'Light Salmon', 'FEBABD'], [27, 'Rust', 'B31004'], [28, 'Nougat', 'D09168'],
+  [29, 'Earth Orange', 'FA9C1C'], [31, 'Medium Orange', 'FFA70B'], [32, 'Light Orange', 'F9BA61'], [33, 'Light Yellow', 'FBE696'],
+  [34, 'Lime', 'BBE90B'], [35, 'Light Lime', 'D9E4A7'], [36, 'Bright Green', '4B9F4A'], [37, 'Medium Green', '73DCA1'],
+  [38, 'Light Green', 'C2DAB8'], [39, 'Dark Turquoise', '008F9B'], [40, 'Light Turquoise', '55A5AF'], [41, 'Aqua', 'B3D7D1'],
+  [42, 'Medium Blue', '5A93DB'], [43, 'Violet', '4354A3'], [44, 'Light Violet', 'C9CAE2'], [47, 'Dark Pink', 'C870A0'],
+  [48, 'Sand Green', 'A0BCAC'], [49, 'Very Light Gray', 'E6E3DA'], [50, 'Trans-Dark Pink', 'DF6695'], [51, 'Trans-Purple', 'A5A5CB'],
+  [52, 'Chrome Blue', '6C96BF'], [54, 'Sand Purple', '845E84'], [55, 'Sand Blue', '6074A1'], [56, 'Light Pink', 'FECCCF'],
+  [57, 'Chrome Antique Brass', '645A4C'], [58, 'Sand Red', 'D67572'], [59, 'Dark Red', '720E0F'], [60, 'Milky White', 'FFFFFF'],
+  [61, 'Pearl Light Gold', 'DCBC81'], [62, 'Light Blue', 'B4D2E3'], [63, 'Dark Blue', '0A3463'], [64, 'Chrome Green', '3CB371'],
+  [65, 'Metallic Gold', 'DBAC34'], [66, 'Pearl Light Gray', '9CA3A8'], [67, 'Metallic Silver', 'A5A9B4'], [68, 'Dark Orange', 'A95500'],
+  [69, 'Dark Tan', '958A73'], [70, 'Metallic Green', '899B5F'], [71, 'Magenta', '923978'], [72, 'Maersk Blue', '3592C3'],
+  [73, 'Medium Violet', '9391E4'], [74, 'Trans-Medium Blue', 'CFE2F7'], [76, 'Medium Lime', 'C7D23C'], [77, 'Pearl Dark Gray', '575857'],
+  [80, 'Dark Green', '184632'], [81, 'Flat Dark Gold', 'B48455'], [82, 'Chrome Pink', 'AA4D8E'], [83, 'Pearl White', 'F2F3F2'],
+  [84, 'Copper', 'AE7A59'], [85, 'Dark Bluish Gray', '6C6E68'], [86, 'Light Bluish Gray', 'A0A5A9'], [87, 'Sky Blue', '7DBFDD'],
+  [88, 'Reddish Brown', '582A12'], [89, 'Dark Purple', '3F3691'], [90, 'Light Nougat', 'F6D7B3'], [93, 'Light Purple', 'CD6298'],
+  [94, 'Medium Dark Pink', 'F785B1'], [95, 'Flat Silver', '898788'], [96, 'Very Light Orange', 'F3CF9B'], [97, 'Blue-Violet', 'A3A9FF'],
+  [98, 'Trans-Orange', 'F08F1C'], [99, 'Very Light Bluish Gray', 'E6E3E0'], [103, 'Bright Light Yellow', 'FFF03A'], [104, 'Bright Pink', 'E4ADC8'],
+  [105, 'Bright Light Blue', '9FC3E9'], [107, 'Trans-Pink', 'E4ADC8'], [108, 'Trans-Bright Green', 'D9E4A7'], [109, 'Dark Blue-Violet', '2032B0'],
+  [110, 'Bright Light Orange', 'F8BB3D'], [114, 'Trans-Light Purple', '96709F'], [115, 'Pearl Gold', 'AA7F2E'], [119, 'Pearl Very Light Gray', 'ABADAC'],
+  [120, 'Dark Brown', '352100'], [121, 'Trans-Neon Yellow', 'DAB000'], [150, 'Medium Nougat', 'AA7D55'], [152, 'Light Aqua', 'ADC3C0'],
+  [153, 'Dark Azure', '078BC9'], [154, 'Lavender', 'E1D5ED'], [155, 'Olive Green', '9B9A5A'], [156, 'Medium Azure', '36AEBF'],
+  [157, 'Medium Lavender', 'AC78BA'], [158, 'Yellowish Green', 'DFEEA5'], [159, 'Glow In Dark White', 'D9D9D9'], [165, 'Neon Orange', 'EC4612'],
+  [166, 'Neon Green', 'D2FC43'], [167, 'Reddish Orange', 'CA4C0B'], [220, 'Coral', 'FF698F'], [221, 'Trans-Light Green', '94E5AB'],
+  [225, 'Dark Nougat', 'AD6140'], [0, '(Not Applicable)', 'CCCCCC'],
+].map(([id, name, hex]) => ({ id, name, hex, common: COMMON_COLORS.has(id) }));
 
 export function colorById(id) {
   return COLORS.find((c) => c.id === Number(id)) || null;
@@ -33,19 +50,29 @@ export function colorByName(name) {
 export function colorFamily(name) {
   const n = (name || '').toLowerCase();
   if (!n || n.includes('not applicable')) return 'Mixed / Unknown';
+  if (/glow|glitter|speckle|satin|opal|neon (orange|green)$/.test(n) && !n.startsWith('trans-neon')) return 'Special';
   if (n.startsWith('trans')) return 'Transparent';
-  if (n.includes('pearl') || n.includes('chrome') || n.includes('metallic') || n.includes('silver') || n.includes('gold')) return 'Metallic';
+  if (/pearl|chrome|metallic|metal |silver|gold|copper|brass/.test(n)) return 'Metallic';
   if (n.includes('gray') || n.includes('grey')) return 'Grays';
   if (n === 'black') return 'Black';
-  if (n === 'white') return 'White';
-  if (n.includes('tan') || n.includes('brown') || n.includes('nougat')) return 'Earth tones';
-  if (n.includes('red') || n.includes('pink') || n.includes('magenta')) return 'Reds & Pinks';
+  if (n.includes('white')) return 'White';
+  if (/tan|brown|nougat|sienna|umber|earth orange|rust/.test(n)) return 'Earth tones';
+  if (/red|pink|magenta|coral|salmon/.test(n) && !n.includes('reddish orange')) return 'Reds & Pinks';
   if (n.includes('orange')) return 'Oranges';
-  if (n.includes('yellow')) return 'Yellows';
-  if (n.includes('green') || n.includes('lime') || n.includes('olive')) return 'Greens';
-  if (n.includes('blue') || n.includes('azure') || n.includes('turquoise')) return 'Blues';
-  if (n.includes('purple') || n.includes('lavender') || n.includes('violet')) return 'Purples';
+  if (/yellow|lemon/.test(n) && !n.includes('yellowish green')) return 'Yellows';
+  if (/green|lime|olive/.test(n)) return 'Greens';
+  if (/blue|azure|turquoise|aqua/.test(n)) return 'Blues';
+  if (/purple|lavender|violet/.test(n)) return 'Purples';
   return 'Other colors';
+}
+
+// Colors grouped by family in the order a person scans them, light to dark within each family.
+const lightness = (hex) => { const v = parseInt(hex, 16); const r = (v >> 16) & 255; const g = (v >> 8) & 255; const b = v & 255; return 0.299 * r + 0.587 * g + 0.114 * b; };
+export function colorGroups(colors = COLORS) {
+  const order = ['White', 'Grays', 'Black', 'Reds & Pinks', 'Oranges', 'Yellows', 'Greens', 'Blues', 'Purples', 'Earth tones', 'Transparent', 'Metallic', 'Special', 'Other colors', 'Mixed / Unknown'];
+  const by = new Map(order.map((f) => [f, []]));
+  for (const c of colors) by.get(colorFamily(c.name))?.push(c);
+  return order.map((f) => ({ family: f, colors: by.get(f).sort((a, b) => lightness(b.hex) - lightness(a.hex)) })).filter((g) => g.colors.length);
 }
 
 // Order matters: more specific patterns first.
@@ -82,7 +109,7 @@ export function inferCategory(name) {
 }
 
 // Broad "bulk sort" groups — good first-pass sorting for big piles.
-export const COLOR_FAMILIES = ['Reds & Pinks', 'Oranges', 'Yellows', 'Greens', 'Blues', 'Purples', 'Earth tones', 'Grays', 'Black', 'White', 'Transparent', 'Metallic'];
+export const COLOR_FAMILIES = ['Reds & Pinks', 'Oranges', 'Yellows', 'Greens', 'Blues', 'Purples', 'Earth tones', 'Grays', 'Black', 'White', 'Transparent', 'Metallic', 'Special'];
 export const SIZE_CLASSES = ['Tiny', 'Small', 'Medium', 'Large', 'Odd shapes'];
 export const BROAD = {
   Bricks: ['Bricks', 'Arches & Round Bricks'],

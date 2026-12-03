@@ -276,3 +276,60 @@ test('damaged pieces go to their own area, sorted inside it, and nowhere else', 
   const p2 = await call('/items', 'POST', { item_no: '3710', color_id: 11, damaged: true });
   assert.equal(p2.item.location, 'Damaged › Drawer 1');
 });
+
+test('pieces in the same condition are grouped together', async () => {
+  await clearAll();
+  await call('/settings', 'PUT', { org_strategy: 'category', group_condition: true });
+  await call('/storage/bulk', 'POST', { name: 'Cond', rows: 1, cols: 4 });
+  const a = await call('/items', 'POST', { item_no: '3023', color_id: 11 });
+  const b = await call('/items', 'POST', { item_no: '3020', color_id: 5, condition: 'good' });
+  const c = await call('/items', 'POST', { item_no: '3710', color_id: 1, condition: 'good' });
+  const d = await call('/items', 'POST', { item_no: '3023', color_id: 11, condition: 'good' });
+  assert.equal(a.item.location, 'Cond › Drawer 1');
+  assert.equal(b.suggestion.key, 'Plates, good condition');
+  assert.equal(b.item.location, 'Cond › Drawer 2');
+  assert.equal(c.item.location, 'Cond › Drawer 2', 'good plates go together');
+  assert.equal(d.item.location, 'Cond › Drawer 2', 'a good copy does not merge into the used lot');
+  await call('/settings', 'PUT', { group_condition: false });
+  const e = await call('/suggest', 'POST', { item_no: '3022', color_id: 11, condition: 'good' });
+  assert.equal(e.key, 'Plates');
+  await call('/settings', 'PUT', { group_condition: true });
+  const meta = await call('/meta');
+  assert.ok(meta.colors.length > 100, 'BrickLink color list');
+  assert.ok(meta.color_groups.some((g) => g.family === 'Transparent'));
+});
+
+test('orders: pick list, shipping takes stock out, tracking, labels and receiving', async () => {
+  const stock = await call('/items', 'POST', { item_no: '3001', color_id: 5, qty: 10 });
+  const sale = await call('/orders', 'POST', { direction: 'sale', platform: 'BrickLink', order_no: 'A-1', name: 'Pat Doe', address: 'Pat Doe\n1 Main St\nSpringfield', items: [{ item_id: stock.item.id, qty: 4, unit_price: 0.25 }] });
+  assert.equal(sale.items[0].location, stock.item.location, 'the pick list says which drawer');
+  assert.equal(sale.subtotal, 1);
+  const t = await call(`/orders/${sale.id}`, 'PUT', { tracking_no: '1Z999AA10123456784' });
+  assert.equal(t.tracking.carrier, 'UPS');
+  assert.match(t.tracking.url, /ups\.com/);
+  const shipped = await call(`/orders/${sale.id}/status`, 'POST', { status: 'shipped', push: false });
+  assert.equal(shipped.order.status, 'shipped');
+  assert.equal((await call(`/items/${stock.item.id}`)).qty, 6, 'shipping took 4 out of inventory');
+  await call(`/orders/${sale.id}/status`, 'POST', { status: 'delivered', push: false });
+  assert.equal((await call(`/items/${stock.item.id}`)).qty, 6, 'stock is only taken once');
+  for (const doc of ['label.pdf?size=4x6', 'label.pdf?size=avery5163', 'slip.pdf']) {
+    const r = await fetch(`${base}/orders/${sale.id}/${doc}`);
+    assert.equal(r.headers.get('content-type'), 'application/pdf');
+    assert.equal(Buffer.from(await r.arrayBuffer()).subarray(0, 5).toString(), '%PDF-');
+  }
+  const buy = await call('/orders', 'POST', { direction: 'purchase', order_no: 'B-7', name: 'A seller', items: [{ kind: 'part', item_no: '3626c', color_id: 3, qty: 5, unit_price: 0.1 }] });
+  assert.equal(buy.status, 'ordered');
+  const got = await call(`/orders/${buy.id}/status`, 'POST', { status: 'received' });
+  assert.equal(got.putaway.length, 1);
+  assert.ok(got.putaway[0].location, 'received pieces get a drawer');
+  const open = await call('/orders?status=open');
+  assert.ok(!open.some((o) => o.id === sale.id));
+});
+
+test('code 128 barcode has the right shape', async () => {
+  const { code128 } = await import('../src/orders.js');
+  const p = code128('1Z999');
+  assert.ok(p.startsWith('211214'), 'start B');
+  assert.ok(p.endsWith('2331112'), 'stop');
+  assert.equal(p.length, 6 * 7 + 7);
+});

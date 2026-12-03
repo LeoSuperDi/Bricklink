@@ -68,6 +68,46 @@ CREATE TABLE IF NOT EXISTS items (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_items_no ON items(kind, item_no, color_id);
+
+CREATE TABLE IF NOT EXISTS orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  direction TEXT NOT NULL DEFAULT 'sale',
+  platform TEXT,
+  order_no TEXT,
+  external_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  name TEXT,
+  address TEXT,
+  email TEXT,
+  ordered_at TEXT,
+  shipped_at TEXT,
+  delivered_at TEXT,
+  carrier TEXT,
+  tracking_no TEXT,
+  shipping_cost REAL,
+  total REAL,
+  notes TEXT,
+  stock_done INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS order_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  item_id INTEGER REFERENCES items(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL DEFAULT 'part',
+  item_no TEXT NOT NULL,
+  name TEXT,
+  color_id INTEGER,
+  color_name TEXT,
+  condition TEXT NOT NULL DEFAULT 'used',
+  qty INTEGER NOT NULL DEFAULT 1,
+  unit_price REAL,
+  image_url TEXT,
+  location TEXT,
+  picked INTEGER NOT NULL DEFAULT 0
+);
 CREATE INDEX IF NOT EXISTS idx_items_storage ON items(storage_id);
 
 CREATE TABLE IF NOT EXISTS price_history (
@@ -120,6 +160,7 @@ export async function initDb({ dataDir, codec } = {}) {
   // Migrations for databases made by older versions.
   const cols = (t) => (raw.exec(`PRAGMA table_info(${t})`)[0]?.values || []).map((r) => r[1]);
   if (!cols('storage_units').includes('strategy')) raw.run('ALTER TABLE storage_units ADD COLUMN strategy TEXT');
+  if (!cols('items').includes('photo')) raw.run('ALTER TABLE items ADD COLUMN photo TEXT');
   flush();
   return dbFile;
 }

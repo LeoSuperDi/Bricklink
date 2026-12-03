@@ -4,7 +4,7 @@
 // Storage units get claimed by slot keys as you add things, so the same kinds of
 // pieces keep landing in the same drawer. Pinned rules on a unit always win.
 import { db, hydrate, getSetting } from './db.js';
-import { colorFamily, broadGroup, sizeClass, inferCategory } from './catalog.js';
+import { colorFamily, broadGroup, sizeClass, inferCategory, partCategory, minifigPartType } from './catalog.js';
 
 export const STRATEGIES = {
   category: {
@@ -14,7 +14,7 @@ export const STRATEGIES = {
     pros: "Easy to learn: you think 'I need a plate' and know which drawer. Matches how BrickLink and instructions name parts.",
     cons: 'Finding one color means digging through a drawer of mixed colors.',
     storage: 'One drawer per category, about 15 to 40 drawers for most collections.',
-    key: (i) => i.category || inferCategory(i.name),
+    key: (i) => partCategory(i),
   },
   color: {
     label: 'By color',
@@ -32,7 +32,7 @@ export const STRATEGIES = {
     pros: 'The fastest lookup of any style. Every drawer is small and specific.',
     cons: 'Needs a lot of drawers, and sorting takes longer.',
     storage: 'Many small drawers, often 100 or more.',
-    key: (i) => `${i.color_name || 'Mixed color'} ${(i.category || inferCategory(i.name)).toLowerCase()}`,
+    key: (i) => `${i.color_name || 'Mixed color'} ${(partCategory(i)).toLowerCase()}`,
   },
   color_family: {
     label: 'Rainbow (color families)',
@@ -59,7 +59,7 @@ export const STRATEGIES = {
     pros: 'Very fast. Only about 10 groups to remember.',
     cons: 'Each group is big, so finding one piece still takes searching.',
     storage: 'About 10 large tubs.',
-    key: (i) => broadGroup(i.category || inferCategory(i.name)),
+    key: (i) => broadGroup(partCategory(i)),
   },
   size: {
     label: 'By size',
@@ -77,7 +77,7 @@ export const STRATEGIES = {
     pros: 'A set is always ready to rebuild. Missing pieces are easy to spot.',
     cons: "Duplicate parts are spread across many sets' bags.",
     storage: 'One bag or box per set.',
-    key: (i) => (i.from_set ? `Set ${i.from_set}` : `Loose ${(i.category || inferCategory(i.name)).toLowerCase()}`),
+    key: (i) => (i.from_set ? `Set ${i.from_set}` : `Loose ${(partCategory(i)).toLowerCase()}`),
   },
   theme: {
     label: 'By theme',
@@ -86,7 +86,25 @@ export const STRATEGIES = {
     pros: 'Shelves and cases read like a collection display.',
     cons: 'Not much help for loose parts, which fall back to category.',
     storage: 'Shelves or cases per theme, plus parts drawers.',
-    key: (i) => i.theme || (i.kind === 'part' ? (i.category || inferCategory(i.name)) : 'Other themes'),
+    key: (i) => i.theme || (i.kind === 'part' ? (partCategory(i)) : 'Other themes'),
+  },
+  minifig_parts: {
+    label: 'Minifig parts by type',
+    description: 'Heads, torsos, legs, hair and headgear, weapons and tools, accessories, capes and armor each get their own drawers. Other parts by category.',
+    best_for: 'Collections that are mostly minifigs and loose minifig parts, for building custom figures.',
+    pros: 'Mixing and matching figures is quick: every head is in one place, every torso in another. Works well with small drawers.',
+    cons: 'Torsos and heads add up fast, so those drawers fill first and spill into the next empty one.',
+    storage: 'About 7 drawers for minifig parts, more for heads and torsos as you grow.',
+    key: (i) => minifigPartType(i) || partCategory(i),
+  },
+  figures: {
+    label: 'Complete minifigs, one slot each',
+    description: 'Every complete minifig gets its own slot in a display frame, case or tackle box. Loose minifig parts are sorted by type.',
+    best_for: 'Minifig collectors who keep figures assembled, display them, or track their value.',
+    pros: 'Each figure is easy to find and stays complete. Duplicates of the same figure share a slot.',
+    cons: 'Needs one slot per different figure, so a big collection needs big frames or many cases.',
+    storage: 'A display frame or case with one compartment per figure, plus a few drawers for loose parts.',
+    key: (i) => (i.kind === 'minifig' ? `${i.item_no}${i.name ? ' ' + i.name : ''}` : minifigPartType(i) || partCategory(i)),
   },
 };
 
@@ -97,7 +115,7 @@ export function activeStrategy() {
 
 export function slotKey(item, strategy = activeStrategy()) {
   // Sets and minifigs are never mixed into part drawers; key them by theme unless a set/theme strategy is used.
-  if (item.kind !== 'part' && !['set', 'theme'].includes(strategy)) {
+  if (item.kind !== 'part' && !['set', 'theme'].includes(strategy) && !(strategy === 'figures' && item.kind === 'minifig')) {
     const what = item.kind === 'set' ? 'sets' : item.kind === 'minifig' ? 'minifigs' : 'other items';
     return item.theme ? `${item.theme} ${what}` : what[0].toUpperCase() + what.slice(1);
   }
@@ -115,7 +133,7 @@ function kindFits(unit, item) {
 function ruleMatches(rule, item, key) {
   if (!rule || typeof rule !== 'object') return 0;
   const checks = {
-    category: (v) => (item.category || inferCategory(item.name)).toLowerCase() === v.toLowerCase(),
+    category: (v) => (partCategory(item)).toLowerCase() === v.toLowerCase(),
     color: (v) => (item.color_name || '').toLowerCase() === v.toLowerCase(),
     color_family: (v) => colorFamily(item.color_name).toLowerCase() === v.toLowerCase(),
     item_no: (v) => item.item_no.toLowerCase() === v.toLowerCase(),
@@ -126,7 +144,8 @@ function ruleMatches(rule, item, key) {
     name_contains: (v) => (item.name || '').toLowerCase().includes(v.toLowerCase()),
     slot_key: (v) => key.toLowerCase() === v.toLowerCase(),
     size: (v) => sizeClass(item.name).toLowerCase().startsWith(v.toLowerCase()),
-    group: (v) => broadGroup(item.category || inferCategory(item.name)).toLowerCase() === v.toLowerCase(),
+    minifig: (v) => (minifigPartType(item) || '').toLowerCase() === v.toLowerCase(),
+    group: (v) => broadGroup(partCategory(item)).toLowerCase() === v.toLowerCase(),
   };
   let score = 0;
   for (const [field, val] of Object.entries(rule)) {
@@ -362,7 +381,7 @@ export function applyReorganize(plan) {
 
 // ---------------------------------------------------------------- advice
 // How specific each style's drawers are (1 = a big mixed tub, 5 = one exact thing per drawer).
-const PRECISION = { bulk: 1, size: 1, color_family: 2, theme: 2, color: 3, set: 3, category: 4, category_color: 5, part: 5 };
+const PRECISION = { minifig_parts: 4, figures: 5, bulk: 1, size: 1, color_family: 2, theme: 2, color: 3, set: 3, category: 4, category_color: 5, part: 5 };
 
 /** Score every style against the actual collection and storage, with reasons in plain sentences. */
 export function adviseStrategies() {
@@ -373,8 +392,16 @@ export function adviseStrategies() {
   const share = (fn) => (parts.length ? parts.filter(fn).reduce((a, i) => a + (i.qty || 1), 0) / Math.max(pieces, 1) : 0);
   const setShare = share((i) => i.from_set);
   const tinyShare = share((i) => sizeClass(i.name).startsWith('Tiny'));
-  const technicShare = share((i) => broadGroup(i.category || inferCategory(i.name)) === 'Technic');
+  const technicShare = share((i) => broadGroup(partCategory(i)) === 'Technic');
   const displayItems = items.filter((i) => i.kind === 'set' || i.kind === 'minifig').length;
+  const figPartShare = share((i) => minifigPartType(i));
+  const figs = items.filter((i) => i.kind === 'minifig');
+  const figCount = new Set(figs.map((i) => i.item_no.toLowerCase())).size;
+  const figQty = figs.reduce((a, i) => a + (i.qty || 1), 0);
+  const figShare = figQty / Math.max(1, figQty + pieces + items.filter((i) => i.kind === 'set').length);
+  const figSlots = leafUnits().filter((u) => !u.is_damaged_bin && (u.accepts === 'minifigs' || u.accepts === 'any')).length;
+  const figHeavy = figPartShare > 0.4 || (figCount >= 5 && figShare > 0.3);
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   const stats = {
     pieces, lots: parts.length, drawers, sets: items.filter((i) => i.kind === 'set').length, minifigs: items.filter((i) => i.kind === 'minifig').length,
     part_numbers: new Set(parts.map((i) => i.item_no.toLowerCase())).size, colors: new Set(parts.map((i) => i.color_name || '?')).size,
@@ -406,12 +433,25 @@ export function adviseStrategies() {
     if (id === 'theme') {
       if (displayItems > parts.length) { score += 15; reasons.push('Most of what you own is whole sets and minifigs.'); } else score -= 20;
     }
+    if (id === 'minifig_parts') {
+      if (figPartShare > 0.4) { score += 30; reasons.push(`${Math.round(figPartShare * 100)}% of your loose pieces are minifig parts, and this gives heads, torsos, legs and hair their own drawers.`); } else score -= 15;
+    }
+    if (id === 'figures') {
+      if (figCount >= 5 && (figShare > 0.3 || figCount > stats.sets)) {
+        score += 26;
+        reasons.push(`You have ${plural(figCount, 'different complete minifig')}, and this gives each one its own slot.`);
+        if (figSlots < figCount) reasons.push(`You have ${plural(figSlots, 'slot')} for minifigs, so you'd need ${figCount - figSlots} more. Add a display frame or case in Storage.`);
+        else reasons.push(`Your ${plural(figSlots, 'minifig slot')} hold them all.`);
+      } else score -= 20;
+    }
+    if (figHeavy && ['color', 'color_family', 'size', 'bulk'].includes(id)) { score -= 12; reasons.push('Minifig parts get mixed together here, so finding a particular head or torso takes digging.'); }
     if (id === 'part' && stats.part_numbers && stats.lots / stats.part_numbers > 2.5) { score += 8; reasons.push('You own many colors of the same parts, which this style keeps together.'); }
     if (id === 'color' && stats.colors && stats.colors <= 12 && pieces > 0) { score += 6; reasons.push(`You only have ${stats.colors} colors, so color bins stay few.`); }
     return { id, label: st.label, score: Math.round(Math.max(0, Math.min(100, score))), groups, fits: !drawers || groups <= drawers, reasons };
   }).sort((a, b) => b.score - a.score);
 
   const tips = [];
+  if (figHeavy) tips.push('Most of your collection is minifigs. A good setup: complete figures in a display frame or case sorted as complete minifigs, one slot each, and loose parts in a drawer cabinet sorted by minifig part type. Set this up below under Different styles for different cabinets. If you haven\'t added storage yet, the Storage page has a sample setup for minifigs.');
   if (tinyShare > 0.3 && drawers) tips.push(`${Math.round(tinyShare * 100)}% of your pieces are tiny (1 or 2 studs). Give them their own small-parts case: in Sorting style, set that case to take Size: Tiny and sort it by exact part.`);
   if (technicShare > 0.15) tips.push(`${Math.round(technicShare * 100)}% of your pieces are Technic. A separate cabinet for Technic, sorted by exact part, keeps pins and axles easy to find.`);
   if (items.some((i) => i.damaged) && !db.get('SELECT 1 FROM storage_units WHERE is_damaged_bin = 1')) tips.push('You have damaged pieces but no repair bin. Add a bin and mark it as the repair bin so damaged pieces stay out of builds.');

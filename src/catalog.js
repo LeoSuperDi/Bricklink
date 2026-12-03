@@ -50,7 +50,6 @@ export function colorFamily(name) {
 
 // Order matters: more specific patterns first.
 const CATEGORY_PATTERNS = [
-  [/^minifig|minifigure|torso|legs|hips|^head\b|headgear|hair/i, 'Minifig Parts'],
   [/technic.*(pin|axle)|^axle|\bpin\b/i, 'Technic Pins & Axles'],
   [/technic.*(beam|liftarm)|liftarm/i, 'Technic Beams'],
   [/technic.*gear|\bgear\b/i, 'Technic Gears'],
@@ -68,7 +67,6 @@ const CATEGORY_PATTERNS = [
   [/cone|cylinder|dish|round|dome/i, 'Round Parts'],
   [/plant|flower|leaf|leaves|tree|stem/i, 'Plants'],
   [/animal|horse|dog|cat|bird|fish|dragon/i, 'Animals'],
-  [/weapon|sword|gun|blaster|shield|bow|spear|axe/i, 'Minifig Accessories'],
   [/sticker|decal/i, 'Stickers'],
   [/panel|wall/i, 'Panels'],
   [/baseplate/i, 'Baseplates'],
@@ -77,6 +75,8 @@ const CATEGORY_PATTERNS = [
 
 export function inferCategory(name) {
   if (!name) return 'Miscellaneous';
+  const fig = minifigPartType({ kind: 'part', item_no: '', name });
+  if (fig) return MINIFIG_CATEGORY[fig];
   for (const [re, cat] of CATEGORY_PATTERNS) if (re.test(name)) return cat;
   return 'Miscellaneous';
 }
@@ -90,13 +90,14 @@ export const BROAD = {
   Tiles: ['Tiles'],
   'Slopes & Wedges': ['Slopes', 'Wedges'],
   Technic: ['Technic Pins & Axles', 'Technic Beams', 'Technic Gears', 'Technic Other'],
-  'Minifigs & Accessories': ['Minifig Parts', 'Minifig Accessories'],
+  'Minifigs & Accessories': ['Minifig Parts', 'Minifig Accessories', 'Minifig Heads', 'Minifig Torsos', 'Minifig Legs', 'Minifig Hair & Headgear', 'Minifig Weapons & Tools', 'Minifig Capes & Armor'],
   'Wheels & Vehicles': ['Wheels & Tires'],
   'Connectors & Hinges': ['Hinges, Brackets & Clips'],
   'Nature & Decor': ['Plants', 'Animals', 'Stickers'],
 };
 export const BROAD_GROUPS = () => [...Object.keys(BROAD), 'Specialty & Misc'];
 export function broadGroup(category) {
+  if (/^minifig/i.test(category || '')) return 'Minifigs & Accessories';
   for (const [group, cats] of Object.entries(BROAD)) if (cats.includes(category)) return group;
   return 'Specialty & Misc';
 }
@@ -132,4 +133,59 @@ export const COMMON_PARTS = {
 };
 export function commonPartName(no) {
   return COMMON_PARTS[String(no).trim().toLowerCase()] || COMMON_PARTS[String(no).trim()] || null;
+}
+
+// ---------------------------------------------------------------- minifig parts
+// What kind of minifig part something is, from its number, its Rebrickable category or its name. null if it isn't one.
+export const MINIFIG_TYPES = ['Heads', 'Torsos', 'Legs', 'Hair and headgear', 'Weapons and tools', 'Accessories', 'Capes, armor and backpacks'];
+export const MINIFIG_CATEGORY = {
+  Heads: 'Minifig Heads', Torsos: 'Minifig Torsos', Legs: 'Minifig Legs', 'Hair and headgear': 'Minifig Hair & Headgear',
+  'Weapons and tools': 'Minifig Weapons & Tools', Accessories: 'Minifig Accessories', 'Capes, armor and backpacks': 'Minifig Capes & Armor',
+};
+const FIG_BY_NUMBER = [
+  [/^(3626|28621)/, 'Heads'],
+  [/^(973|76382|88585)/, 'Torsos'],
+  [/^(970|971|972|3815|3816|3817|41879|16709)/, 'Legs'],
+  [/^(3901|3624|3833|3834|3842|3844|30048|62810|62696|40233|40239|40240|40251|59363|85974|87990|92081|98385|99930)\b/, 'Hair and headgear'],
+  [/^(522|50231|56630|2524|2587|3838|71015)\b/, 'Capes, armor and backpacks'],
+];
+const FIG_BY_WORD = [
+  [/torso|upper body/i, 'Torsos'],
+  [/\blegs?\b|\bhips\b|lower body|skirt/i, 'Legs'],
+  [/\bhair\b|helmet|\bhats?\b|\bcap\b|headgear|headwear|headdress|\bhood\b|crown|tiara|bandana|turban|beanie|visor|\bwig\b|ponytail/i, 'Hair and headgear'],
+  [/\bcape\b|cloak|neckwear|scarf|armou?r|\bvest\b|harness|backpack|jet ?pack|air ?tanks|shoulder pad/i, 'Capes, armor and backpacks'],
+  [/sword|blaster|\bgun\b|lightsaber|\bbow\b|spear|\baxe\b|weapon|\bstaff\b|\bwand\b|shield|dagger|pistol|rifle|knife|hammer|wrench|crossbow|lance|halberd|trident|\bwhip\b|\bclub\b|katana|\btool\b|shovel|pickaxe/i, 'Weapons and tools'],
+  [/(^|[^a-z])head([^a-z]|$)/i, 'Heads'],
+  [/accessor|\bcup\b|\bmug\b|goblet|utensil|camera|phone|\bbook\b|\bflag\b|telescope|broom|\bkey\b|food|bottle|torch|lantern|coin|crystal|minifig|minifigure/i, 'Accessories'],
+];
+export function minifigPartType(item) {
+  if (!item || (item.kind && item.kind !== 'part')) return null;
+  const no = String(item.item_no || '').toLowerCase();
+  for (const [re, t] of FIG_BY_NUMBER) if (re.test(no)) return t;
+  const cat = String(item.category || '');
+  const name = String(item.name || '');
+  const looksFig = /minifig/i.test(cat) || /minifig|minifigure/i.test(name);
+  if (/minifig/i.test(cat)) {
+    if (/head(s)?\b(?!.*wear)/i.test(cat) && !/headwear|headgear/i.test(cat)) return 'Heads';
+    if (/upper body|torso/i.test(cat)) return 'Torsos';
+    if (/lower body|legs/i.test(cat)) return 'Legs';
+    if (/headwear|headgear|hair/i.test(cat)) return 'Hair and headgear';
+  }
+  if (/headlight|head ?lamp/i.test(name)) return null;
+  for (const [re, t] of FIG_BY_WORD) {
+    if (!re.test(name)) continue;
+    // Bare words like "Head" or "Key" only count when it's clearly a minifig part.
+    if ((t === 'Heads' || t === 'Accessories' || t === 'Weapons and tools') && !looksFig && !/^(head|minifig)/i.test(name)) {
+      if (t !== 'Weapons and tools' || /technic|brick|plate|tile/i.test(name)) continue;
+    }
+    return t;
+  }
+  return looksFig ? 'Accessories' : null;
+}
+
+// The category used for sorting: minifig parts get their own specific categories.
+export function partCategory(item) {
+  const fig = minifigPartType(item);
+  if (fig) return MINIFIG_CATEGORY[fig];
+  return item.category || inferCategory(item.name);
 }

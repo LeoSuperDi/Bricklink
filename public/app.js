@@ -263,7 +263,7 @@ views.dashboard = async (root) => {
 };
 
 // ---------------------------------------------------------------- scan & add
-const scanState = { mode: 'all', file: null, previewUrl: null, result: null, chosen: null };
+const scanState = { mode: localStorage.getItem('scanMode') || 'all', file: null, previewUrl: null, result: null, chosen: null };
 let cameraStream = null;
 function stopCamera() { cameraStream?.getTracks().forEach((t) => t.stop()); cameraStream = null; }
 
@@ -279,7 +279,7 @@ views.scan = async (root) => {
 
   // Step 1
   const modeSeg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'What is it' }, [['all', 'Anything'], ['parts', 'Part'], ['sets', 'Set'], ['minifigs', 'Minifig']].map(([m, l]) =>
-    h('button', { class: scanState.mode === m ? 'on' : '', onclick: (e) => { scanState.mode = m; e.currentTarget.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === e.currentTarget)); } }, l)));
+    h('button', { class: scanState.mode === m ? 'on' : '', onclick: (e) => { scanState.mode = m; localStorage.setItem('scanMode', m); e.currentTarget.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === e.currentTarget)); } }, l)));
   const fileIn = h('input', { type: 'file', accept: 'image/*', style: { display: 'none' }, onchange: (e) => e.target.files[0] && identify(e.target.files[0]) });
   const drop = h('div', { class: 'drop', role: 'button', tabindex: 0, onclick: () => fileIn.click(), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') fileIn.click(); } },
     h('b', {}, 'Drop a photo here, or click to choose one'),
@@ -579,7 +579,8 @@ views.storage = async (root, params) => {
       body.replaceChildren(h('div', { class: 'empty' }, h('h2', {}, 'Add the storage you own'),
         h('p', {}, 'Add your drawer cabinets, bins, boxes and shelves. BrickVault labels the empty ones as you add pieces.'),
         h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => cabinetDialog(render) }, 'Add a cabinet'),
-          h('button', { class: 'btn', onclick: async () => { await quickStart(); render(); } }, 'Use a sample setup'))));
+          h('button', { class: 'btn', onclick: async () => { await quickStart(); render(); } }, 'Use a sample setup'),
+          h('button', { class: 'btn', onclick: async () => { await quickStartMinifigs(); render(); } }, 'Sample setup for minifigs'))));
       return;
     }
     const roots = units.filter((u) => !u.parent_id);
@@ -604,6 +605,14 @@ views.storage = async (root, params) => {
   }
   await render();
 };
+
+async function quickStartMinifigs() {
+  await api('/storage/bulk', { method: 'POST', body: { name: 'Minifig display frame', type: 'case', rows: 4, cols: 8, child_type: 'slot', child_label: 'Slot', accepts: 'minifigs', strategy: 'figures' } });
+  await api('/storage/bulk', { method: 'POST', body: { name: 'Minifig parts cabinet', rows: 4, cols: 6, child_label: 'Drawer', accepts: 'parts', strategy: 'minifig_parts', rule: { group: 'Minifigs & Accessories' } } });
+  await api('/storage/bulk', { method: 'POST', body: { name: 'Other parts case', type: 'case', rows: 3, cols: 5, child_type: 'bin', child_label: 'Slot' } });
+  await api('/storage', { method: 'POST', body: { name: 'Repair bin', type: 'bin', accepts: 'any', is_damaged_bin: true } });
+  toast('Minifig storage added: a display frame with one slot per figure, a cabinet for minifig parts by type, and a case for everything else.');
+}
 
 async function quickStart() {
   await api('/storage/bulk', { method: 'POST', body: { name: 'Parts cabinet', rows: 4, cols: 6, capacity: 400, child_label: 'Drawer' } });
@@ -754,7 +763,7 @@ views.stickers = async (root) => {
 };
 
 // ---------------------------------------------------------------- sorting style
-const RULE_KINDS = [['', 'Anything'], ['size', 'Pieces of a size'], ['group', 'A kind of part'], ['color_family', 'A color family'], ['category', 'One category'], ['theme', 'One theme']];
+const RULE_KINDS = [['', 'Anything'], ['minifig', 'A kind of minifig part'], ['size', 'Pieces of a size'], ['group', 'A kind of part'], ['color_family', 'A color family'], ['category', 'One category'], ['theme', 'One theme']];
 views.organize = async (root) => {
   root.append(viewHead('Sorting style', 'How your drawers are organized. New pieces follow it, and changing it gives you a list of what to move.'));
   const [settings, unsorted, advice, units] = await Promise.all([api('/settings'), api('/items?unsorted=1'), api('/organize/advice'), loadStorage()]);
@@ -814,7 +823,7 @@ views.organize = async (root) => {
     };
     const saveRule = () => save({ rule: kind && value ? { [kind]: value } : null });
     const renderValue = () => {
-      const opts = { size: meta.zones.size, group: meta.zones.group, color_family: meta.zones.color_family }[kind];
+      const opts = { minifig: meta.zones.minifig, size: meta.zones.size, group: meta.zones.group, color_family: meta.zones.color_family }[kind];
       valueBox.replaceChildren(!kind ? '' : opts
         ? h('select', { 'aria-label': 'Which', onchange: (e) => { value = e.target.value; saveRule(); } }, h('option', { value: '' }, 'Choose'), opts.map((o) => h('option', { selected: value === o }, o)))
         : h('input', { type: 'text', 'aria-label': 'Which', value, placeholder: kind === 'theme' ? 'Star Wars' : 'Plates', onchange: (e) => { value = e.target.value.trim(); saveRule(); } }));

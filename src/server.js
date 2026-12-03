@@ -3,7 +3,7 @@ import multer from 'multer';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initDb, db, hydrate, getSetting, setSetting, isSecretKey, logActivity, flush } from './db.js';
-import { COLORS, colorById, colorByName, inferCategory, commonPartName, COLOR_FAMILIES, SIZE_CLASSES, BROAD_GROUPS } from './catalog.js';
+import { COLORS, colorById, colorByName, inferCategory, commonPartName, COLOR_FAMILIES, SIZE_CLASSES, BROAD_GROUPS, MINIFIG_TYPES } from './catalog.js';
 import { STRATEGIES, activeStrategy, suggestLocation, applyPlacement, planReorganize, applyReorganize, unitPath, adviseStrategies } from './organizer.js';
 import * as api from './integrations.js';
 import { SHEETS, stickerList, stickersPdf, renameToNumbers } from './stickers.js';
@@ -104,7 +104,7 @@ export function createApp() {
       colors: COLORS,
       strategies: Object.entries(STRATEGIES).map(([id, s]) => ({ id, label: s.label, description: s.description, best_for: s.best_for, pros: s.pros, cons: s.cons, storage: s.storage })),
       strategy: activeStrategy(),
-      zones: { size: SIZE_CLASSES, group: BROAD_GROUPS(), color_family: COLOR_FAMILIES },
+      zones: { minifig: MINIFIG_TYPES, size: SIZE_CLASSES, group: BROAD_GROUPS(), color_family: COLOR_FAMILIES },
       currency: getSetting('currency', 'USD'),
       keys: {
         anthropic: !!(getSetting('anthropic_key') || process.env.ANTHROPIC_API_KEY),

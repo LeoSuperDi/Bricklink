@@ -149,8 +149,9 @@ test('cabinets can have their own style and take only some pieces', async () => 
 
 test('sorting advice ranks every style with reasons', async () => {
   const a = await call('/organize/advice');
-  assert.equal(a.ranked.length, 9);
-  assert.ok(a.ranked[0].score >= a.ranked[8].score);
+  const meta = await call('/meta');
+  assert.equal(a.ranked.length, meta.strategies.length);
+  assert.ok(a.ranked[0].score >= a.ranked.at(-1).score);
   assert.ok(a.ranked.every((r) => r.reasons.length > 0));
   assert.match(a.summary, /works best/);
 });
@@ -162,4 +163,26 @@ test('sticker PDF and numbering', async () => {
   assert.equal(r.headers.get('content-type'), 'application/pdf');
   const buf = Buffer.from(await r.arrayBuffer());
   assert.equal(buf.subarray(0, 5).toString(), '%PDF-');
+});
+
+test('minifig collections: parts by type, figures one per slot, and the advice notices', async () => {
+  const { ids } = await call('/storage/bulk', 'POST', { name: 'Frame', type: 'case', rows: 1, cols: 8, accepts: 'minifigs', strategy: 'figures' });
+  const { ids: fig } = await call('/storage/bulk', 'POST', { name: 'Fig parts', rows: 1, cols: 8, strategy: 'minifig_parts', rule: { group: 'Minifigs & Accessories' } });
+  const head = await call('/items', 'POST', { item_no: '3626cpb1', name: 'Minifigure, Head Smile', color_id: 3, qty: 5 });
+  assert.equal(head.item.location, 'Fig parts › Drawer 1');
+  assert.equal(head.suggestion.key, 'Heads');
+  const torso = await call('/items', 'POST', { item_no: '973pb1', name: 'Torso Space Logo', color_id: 11, qty: 4 });
+  assert.equal(torso.item.location, 'Fig parts › Drawer 2', 'torsos get their own drawer');
+  const head2 = await call('/items', 'POST', { item_no: '3626cpb2', name: 'Minifigure, Head Beard', color_id: 3 });
+  assert.equal(head2.item.location, 'Fig parts › Drawer 1', 'another head joins the heads');
+  const a = await call('/items', 'POST', { kind: 'minifig', item_no: 'sw0001', name: 'Luke' });
+  const b = await call('/items', 'POST', { kind: 'minifig', item_no: 'sw0002', name: 'Leia' });
+  assert.equal(a.item.location, 'Frame › Drawer 1');
+  assert.equal(b.item.location, 'Frame › Drawer 2', 'each figure gets its own slot');
+  for (let n = 3; n <= 30; n++) await call('/items', 'POST', { item_no: '973pb' + n, name: 'Torso ' + n, color_id: 11, qty: 3 });
+  const adv = await call('/organize/advice');
+  assert.ok(['minifig_parts', 'figures'].includes(adv.recommended), adv.recommended);
+  assert.ok(adv.tips.some((t) => /collection is minifigs/i.test(t)));
+  await call(`/storage/${ids[0]}`, 'DELETE');
+  await call(`/storage/${fig[0]}`, 'DELETE');
 });

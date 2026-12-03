@@ -36,6 +36,15 @@ function normalizeItem(b) {
   const item = {};
   for (const f of ITEM_FIELDS) if (b[f] !== undefined) item[f] = b[f];
   if (item.item_no) item.item_no = String(item.item_no).trim();
+  // An old part number BrickLink has merged into another (3069b is now 3069): file it under the current
+  // one, so it joins the same lot and BrickLink prices and pictures work.
+  if (item.item_no && (item.kind || 'part') === 'part') {
+    const cur = catalogFind('part', item.item_no);
+    if (cur?.source === 'BrickLink' && cur.item_no.toLowerCase() !== item.item_no.toLowerCase()) {
+      if (item.image_url && item.image_url.includes(`/${item.item_no}.`)) item.image_url = item.image_url.replace(`/${item.item_no}.`, `/${cur.item_no}.`);
+      item.item_no = cur.item_no;
+    }
+  }
   if (item.item_no && !item.name) {
     const hit = catalogInfo(item.kind || 'part', item.item_no);
     if (hit) {

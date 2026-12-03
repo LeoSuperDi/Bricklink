@@ -345,3 +345,14 @@ test('BrickLink catalog built into the app finds BrickLink minifig numbers with 
   assert.equal(f.year, 2005);
   assert.ok(catalogStats().bricklink_builtin.minifigs > 15000);
 });
+
+test('old part numbers find the part BrickLink lists them under now', async () => {
+  const r = await call('/catalog/resolve?q=3069b');
+  assert.equal(r.item_no, '3069');
+  assert.equal(r.source, 'BrickLink');
+  const head = await call('/catalog/resolve?q=3626cpb0300');
+  assert.equal(head.item_no, '3626pb0300');
+  const added = await call('/items', 'POST', { item_no: '3069b', color_id: 11, place: false });
+  assert.equal(added.item.name, 'Tile 1 x 2');
+  assert.equal(added.item.item_no, '3069');
+});

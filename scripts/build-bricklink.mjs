@@ -23,6 +23,13 @@ for (const p of parsed) {
   if (!['part', 'minifig', 'set'].includes(p.kind)) continue;
   out[p.kind] = p.rows.map((r) => [r.no, r.name, categories[r.category] || r.category || null, r.year || null]);
   console.log(`${p.kind}: ${out[p.kind].length}`);
+  if (p.kind === 'part') {
+    // Old numbers BrickLink merged into another part, so people typing them still find it.
+    const main = new Set(p.rows.map((r) => r.no.toLowerCase()));
+    out.alias = {};
+    for (const r of p.rows) for (const a of r.alt || []) if (!main.has(a.toLowerCase())) out.alias[a.toLowerCase()] = r.no.toLowerCase();
+    console.log(`part aliases: ${Object.keys(out.alias).length}`);
+  }
 }
 out.built = new Date().toISOString().slice(0, 10);
 out.source = 'BrickLink Catalog Download';

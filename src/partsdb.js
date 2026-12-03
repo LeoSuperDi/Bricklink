@@ -106,8 +106,10 @@ function load() {
       add(kind, { kind, item_no: no, name, catalog_category: category || null, year: year || null, source: 'BrickLink' });
     }
   }
+  // Old numbers BrickLink has merged into another (3069b is now 3069, 3626c is now 3626).
+  idx.alias = new Map(Object.entries(baseBL.alias || {}).filter(([, to]) => idx.part.has(to)).map(([from, to]) => [from, idx.part.get(to)]));
   const cat = (id) => base.categories[id] || null;
-  for (const [no, name, c] of base.parts) add('part', { kind: 'part', item_no: no, name, catalog_category: cat(c), source: 'Rebrickable' });
+  for (const [no, name, c] of base.parts) if (!idx.alias.has(no.toLowerCase())) add('part', { kind: 'part', item_no: no, name, catalog_category: cat(c), source: 'Rebrickable' });
   for (const [no, name, pcs] of base.minifigs) add('minifig', { kind: 'minifig', item_no: no, name, pieces: pcs, source: 'Rebrickable' });
   for (const [no, name, year, theme, pcs] of base.sets) add('set', { kind: 'set', item_no: no, name, year, theme: topTheme(theme), subtheme: themeName(theme), pieces: pcs, source: 'Rebrickable' });
   const colors = new Map(base.colors.map(([id, name, rgb]) => [id, { name, rgb }]));
@@ -148,6 +150,11 @@ export function catalogFind(kind, no) {
   const map = idx[kind];
   if (!map) return null;
   let e = map.get(n);
+  if (kind === 'part' && (!e || e.source !== 'BrickLink')) {
+    // BrickLink's current number for an old one, including printed heads (3626cpb0300 is now 3626pb0300).
+    const to = idx.alias.get(n) || idx.alias.get(n.replace(/^(3626)[bc](p.+)$/, '$1$2')) || map.get(n.replace(/^(3626)[bc](p.+)$/, '$1$2'));
+    if (to) e = to;
+  }
   if (!e && kind === 'set' && !n.includes('-')) e = map.get(`${n}-1`);
   // BrickLink's plain numbers (973, 3062) are often split by mold version in the catalog (973c01, 3062b).
   if (!e && kind === 'part' && /^\d+$/.test(n)) e = ['b', 'a', 'c', 'c01'].map((s) => map.get(n + s)).find(Boolean);
@@ -274,6 +281,7 @@ export function parseBrickLinkFile(text, filename = '') {
   const cCatName = col(/^category name/);
   const cCatId = col(/^category id/, /^category$/);
   const cYear = col(/year/);
+  const cAlt = col(/^alternate/);
   if (cNo < 0 && cCatId >= 0 && cCatName >= 0) {
     // The categories file: id -> name.
     return { kind: 'categories', categories: Object.fromEntries(lines.slice(1).map((l) => l.split('\t')).map((c) => [c[cCatId].trim(), decode(c[cCatName].trim())])) };
@@ -283,6 +291,7 @@ export function parseBrickLinkFile(text, filename = '') {
     no: c[cNo].trim(), name: decode((c[cName] || '').trim()),
     category: cCatName >= 0 ? decode((c[cCatName] || '').trim()) : (cCatId >= 0 ? (c[cCatId] || '').trim() : ''),
     year: cYear >= 0 ? Number(c[cYear]) || null : null,
+    alt: cAlt >= 0 && c[cAlt] ? c[cAlt].split(',').map((a) => a.trim()).filter(Boolean) : [],
   }));
   return { kind: guessKind(filename, rows), rows };
 }

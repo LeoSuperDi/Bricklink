@@ -269,6 +269,13 @@ export function createApp() {
     res.json(r);
   });
   app.delete('/api/catalog/bricklink', (req, res) => res.json(clearBrickLink()));
+  // Desktop app: opens BrickLink's Catalog Download page in a window where you sign in;
+  // every catalog file you download there is added automatically.
+  app.post('/api/catalog/bricklink/open', (req, res) => {
+    if (!desktop?.openBrickLinkCatalog) return res.json({ opened: false });
+    desktop.openBrickLinkCatalog();
+    res.json({ opened: true });
+  });
 
   // ---------- pictures ----------
   // Catalog pictures go through a local cache: fast, and they keep working offline.
@@ -729,7 +736,11 @@ export function createApp() {
   return app;
 }
 
-export async function startServer({ port = Number(process.env.PORT) || 4321, host = '127.0.0.1', dataDir, codec } = {}) {
+// Things only the desktop app can do (set by electron/main.js), such as opening BrickLink in its own window.
+let desktop = null;
+
+export async function startServer({ port = Number(process.env.PORT) || 4321, host = '127.0.0.1', dataDir, codec, desktop: hooks = null } = {}) {
+  desktop = hooks;
   await initDb({ dataDir, codec });
   snapshot();
   const app = createApp();

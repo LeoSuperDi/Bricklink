@@ -58,7 +58,9 @@ Every key is optional. Without any keys, scanning, storage and organizing still 
 
 BrickVault ships with a full catalog of parts, minifigs and sets, plus LEGO element ids (the 6 or 7 digit number on LEGO bags and in instruction part lists, which tells you the part and the color). In **Scan & add**, type a number (`3001`, `75192`, `4211398`) or words (`plate 1x2`, `minifig head smile`) and it's found offline. The catalog comes from [Rebrickable's free downloads](https://rebrickable.com/downloads/), which use BrickLink's numbers for most parts, and each build of the app refreshes it (`npm run catalog`).
 
-BrickLink doesn't let apps download its catalog without your BrickLink sign-in, so to get BrickLink's exact numbers too (like `sw0001` for minifigs and `3626cpb0300` for printed heads): sign in on bricklink.com, open [Catalog Download](https://www.bricklink.com/catalogDownload.asp), download Parts, Minifigures and Sets as a **Tab-Delimited File** (XML works too), and add the files in **Settings › Parts catalog**. BrickLink's numbers then come first in every lookup.
+BrickLink's own catalog is built in too, from BrickLink's Catalog Download files, so BrickLink's exact numbers (like `sw0002` for minifigs and `3626cpb0300` for printed heads) are found first, with their theme and year. To use a newer copy than the one in the app: sign in on bricklink.com, open [Catalog Download](https://www.bricklink.com/catalogDownload.asp), download Parts, Minifigures and Sets as a **Tab-Delimited File** with **Include Year** ticked (XML works too), and add the files in **Settings › Parts catalog**.
+
+To update the built-in copy for a new version of the app: `node scripts/build-bricklink.mjs Parts.txt Minifigures.txt Sets.txt`.
 
 With BrickLink keys (below), the app also uses BrickLink's API: **Get colors from BrickLink** in Settings loads BrickLink's full, current color list, every lookup is saved to your BrickLink catalog, and Scan & add shows the colors each part was actually made in.
 

@@ -1,10 +1,13 @@
 // The offline parts catalog: names, categories and years for every part, minifig and set,
 // so lookups and name searches work with no API keys and no internet.
 //
-// Two layers:
-//  1. The catalog that ships with the app (assets/catalog/catalog.json.gz, built by scripts/build-catalog.mjs).
-//  2. BrickLink's own catalog files, if you download them from BrickLink and add them in Settings.
-//     These win, so BrickLink numbers like sw0001 or 3626cpb0300 are found exactly.
+// Three layers, first one wins:
+//  1. BrickLink catalog files you add in Settings (newer than the app's copy).
+//  2. BrickLink's catalog that ships with the app (assets/catalog/bricklink.json.gz, built by
+//     scripts/build-bricklink.mjs from BrickLink's Catalog Download files), so BrickLink numbers
+//     like sw0002 or 3626cpb0300 are found exactly.
+//  3. The Rebrickable catalog that ships with the app (assets/catalog/catalog.json.gz, built by
+//     scripts/build-catalog.mjs), for anything BrickLink's files don't cover and for element ids.
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -14,9 +17,11 @@ import { colorByName, inferCategory, partCategory, MINIFIG_CATEGORY } from './ca
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED = path.join(here, '..', 'assets', 'catalog', 'catalog.json.gz');
+export const BUNDLED_BL = path.join(here, '..', 'assets', 'catalog', 'bricklink.json.gz');
 const KINDS = ['part', 'minifig', 'set'];
 
 let base = null; // the shipped catalog
+let baseBL = null; // BrickLink's catalog as shipped: { built, part: [[no, name, category, year]], minifig: [...], set: [...] }
 let index = null; // { part: Map, minifig: Map, set: Map, element: Map, list: {part:[], ...} }
 let userFile = null;
 
@@ -70,6 +75,9 @@ function load() {
   if (!base) {
     try { base = JSON.parse(zlib.gunzipSync(fs.readFileSync(BUNDLED)).toString('utf8')); } catch { base = { parts: [], minifigs: [], sets: [], elements: [], categories: {}, themes: {}, colors: [] }; }
   }
+  if (!baseBL) {
+    try { baseBL = JSON.parse(zlib.gunzipSync(fs.readFileSync(BUNDLED_BL)).toString('utf8')); } catch { baseBL = {}; }
+  }
   const user = readUser();
   const themeName = (id) => base.themes[id]?.[0] || null;
   const topTheme = (id) => { let t = base.themes[id]; let g = 0; while (t?.[1] && base.themes[t[1]] && g++ < 5) t = base.themes[t[1]]; return t?.[0] || null; };
@@ -91,6 +99,11 @@ function load() {
       for (const [no, [name, category, year]] of Object.entries(user[kind] || {})) {
         add(kind, { kind, item_no: no, name, catalog_category: category || null, year: year || null, source: 'BrickLink' });
       }
+    }
+  }
+  for (const kind of KINDS) {
+    for (const [no, name, category, year] of baseBL[kind] || []) {
+      add(kind, { kind, item_no: no, name, catalog_category: category || null, year: year || null, source: 'BrickLink' });
     }
   }
   const cat = (id) => base.categories[id] || null;
@@ -115,6 +128,12 @@ function present(e) {
   const out = { kind: e.kind, item_no: e.item_no, name: e.name, source: e.source };
   if (e.kind === 'part') out.category = partCategory({ kind: 'part', item_no: e.item_no, name: e.name, category: appCategory(e.catalog_category, e.name) });
   if (e.catalog_category) out.catalog_category = e.catalog_category;
+  // BrickLink files the minifigs and sets by theme: "Star Wars / Star Wars Episode 1".
+  if (e.kind !== 'part' && e.source === 'BrickLink' && e.catalog_category && !e.theme) {
+    const [top, ...rest] = e.catalog_category.split(' / ');
+    out.theme = top;
+    if (rest.length) out.subtheme = rest.join(' / ');
+  }
   for (const k of ['year', 'theme', 'subtheme', 'pieces']) if (e[k] != null) out[k] = e[k];
   if (e.kind !== 'part' && e.source === 'Rebrickable') out.image_url = `https://cdn.rebrickable.com/media/sets/${e.item_no}.jpg`;
   return out;
@@ -208,6 +227,7 @@ export function catalogStats() {
     built: base?.built || null,
     source: base?.source || null,
     parts: idx.list.part.length, minifigs: idx.list.minifig.length, sets: idx.list.set.length, elements: idx.element.size,
+    bricklink_builtin: baseBL?.built ? { built: baseBL.built, parts: baseBL.part?.length || 0, minifigs: baseBL.minifig?.length || 0, sets: baseBL.set?.length || 0 } : null,
     bricklink: u ? { imported: u.imported, parts: Object.keys(u.part || {}).length, minifigs: Object.keys(u.minifig || {}).length, sets: Object.keys(u.set || {}).length } : null,
   };
 }

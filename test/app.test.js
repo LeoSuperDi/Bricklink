@@ -333,3 +333,12 @@ test('code 128 barcode has the right shape', async () => {
   assert.ok(p.endsWith('2331112'), 'stop');
   assert.equal(p.length, 6 * 7 + 7);
 });
+
+test('BrickLink catalog built into the app finds BrickLink minifig numbers with theme and year', async () => {
+  const { catalogFind, catalogStats } = await import('../src/partsdb.js');
+  const f = catalogFind('minifig', 'cty0001');
+  assert.equal(f.source, 'BrickLink');
+  assert.equal(f.theme, 'Town');
+  assert.equal(f.year, 2005);
+  assert.ok(catalogStats().bricklink_builtin.minifigs > 15000);
+});

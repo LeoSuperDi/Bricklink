@@ -255,7 +255,7 @@ function itemForm(item, { onChange, showStorage = false, storage = [] } = {}) {
 
   return h('div', { class: 'col' },
     st.image_url ? h('div', { class: 'row', style: { flexWrap: 'nowrap', justifyContent: 'space-between' } }, kindSeg, img(st.image_url, 'thumb lg')) : kindSeg,
-    h('div', { class: 'grid3', style: { gridTemplateColumns: '1fr 2fr' } }, fld('Number', input('item_no', 'text', { placeholder: '3001, 10305, sw0001' })), fld('Name', input('name'))),
+    h('div', { class: 'grid3', style: { gridTemplateColumns: '1fr 2fr' } }, fld('Number', input('item_no', 'text', { placeholder: '3001, 10305, sw0002' })), fld('Name', input('name'))),
     partOnly,
     h('div', { class: 'grid3' },
       fld('How many', input('qty', 'number', { min: 1 })),
@@ -1047,7 +1047,7 @@ views.portfolio = async (root) => {
 views.lookup = async (root, params) => {
   root.append(viewHead('Set lookup', 'Price, growth, retirement and forecasts for any set or minifig.'));
   const kindSel = h('select', { style: { width: 'auto' }, 'aria-label': 'Type' }, h('option', { value: 'set' }, 'Set'), h('option', { value: 'minifig' }, 'Minifig'), h('option', { value: 'part' }, 'Part'));
-  const q = h('input', { type: 'text', 'aria-label': 'Number', placeholder: '10305, 75192, sw0001', value: params.get('no') || '', style: { maxWidth: '320px' }, onkeydown: (e) => { if (e.key === 'Enter') run(); } });
+  const q = h('input', { type: 'text', 'aria-label': 'Number', placeholder: '10305, 75192, sw0002', value: params.get('no') || '', style: { maxWidth: '320px' }, onkeydown: (e) => { if (e.key === 'Enter') run(); } });
   const out = h('div', { style: { marginTop: '28px' } });
   root.append(h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, kindSel, q, h('button', { class: 'btn primary', onclick: run }, 'Look up')), out);
   if (params.get('kind')) kindSel.value = params.get('kind');
@@ -1381,11 +1381,14 @@ views.settings = async (root) => {
     const bl = c.bricklink;
     catBox.replaceChildren(
       note(`Built into the app: ${num(c.parts)} parts, ${num(c.minifigs)} minifigs, ${num(c.sets)} sets and ${num(c.elements)} LEGO element ids. Typing a number or a name in Scan & add looks it up here, with no key and no internet.`),
-      h('p', { class: 'small muted', style: { margin: 0 } }, `Catalog from ${c.source || 'Rebrickable'}${c.built ? `, ${c.built}` : ''}. It uses BrickLink’s numbers for most parts. Each new version of the app brings the latest one.`),
+      h('p', { class: 'small muted', style: { margin: 0 } }, c.bricklink_builtin
+        ? `From BrickLink’s catalog (${c.bricklink_builtin.built}): ${[['parts', 'parts'], ['minifigs', 'minifigs'], ['sets', 'sets']].filter(([k]) => c.bricklink_builtin[k]).map(([k, w]) => `${num(c.bricklink_builtin[k])} ${w}`).join(', ')}, with BrickLink’s exact numbers. The rest, and the element ids, come from Rebrickable${c.built ? ` (${c.built})` : ''}.`
+        : `Catalog from ${c.source || 'Rebrickable'}${c.built ? `, ${c.built}` : ''}. It uses BrickLink’s numbers for most parts. Each new version of the app brings the latest one.`),
       h('div', { class: 'callout col', style: { gap: '8px' } },
-        h('b', {}, bl ? `BrickLink’s catalog is added (${bl.imported})` : 'Add BrickLink’s own catalog'),
-        bl ? note(`${num(bl.parts)} parts, ${num(bl.minifigs)} minifigs and ${num(bl.sets)} sets with BrickLink numbers, like sw0001 and 3626cpb0300. These come first in lookups. Anything you look up through the BrickLink API is added here too.`)
-          : note('For BrickLink’s exact numbers, like sw0001 for minifigs and 3626cpb0300 for printed heads: sign in on bricklink.com, open ', link('https://www.bricklink.com/catalogDownload.asp', 'Catalog Download'), ', and download Parts, Minifigures and Sets as a Tab-Delimited File. Then add the files here.'),
+        h('b', {}, bl ? `Your BrickLink files are added (${bl.imported})` : c.bricklink_builtin ? 'Use a newer BrickLink catalog' : 'Add BrickLink’s own catalog'),
+        bl ? note(`${num(bl.parts)} parts, ${num(bl.minifigs)} minifigs and ${num(bl.sets)} sets from your files. These come first in lookups. Anything you look up through the BrickLink API is added here too.`)
+          : note(c.bricklink_builtin ? 'BrickLink adds new items every week. For the latest: sign in on bricklink.com, open ' : 'For BrickLink’s exact numbers, like sw0001a for minifigs and 3626cpb0300 for printed heads: sign in on bricklink.com, open ',
+            link('https://www.bricklink.com/catalogDownload.asp', 'Catalog Download'), ', and download Parts, Minifigures and Sets as a Tab-Delimited File with Include Year ticked. Then add the files here.'),
         h('div', { class: 'row' },
           h('label', { class: 'btn sm' }, bl ? 'Add newer files' : 'Add BrickLink files', fileIn),
           bl ? h('button', { class: 'btn ghost sm', onclick: async () => { await api('/catalog/bricklink', { method: 'DELETE' }); toast('BrickLink’s catalog removed. The built-in catalog is still there.'); renderCatalog(); } }, 'Remove') : null)),

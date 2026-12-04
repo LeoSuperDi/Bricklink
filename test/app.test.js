@@ -18,6 +18,13 @@ before(async () => {
       fakeRequests.push(j);
       const last = j.messages[j.messages.length - 1];
       const isToolResult = Array.isArray(last.content) && last.content[0]?.type === 'tool_result';
+      if (j.output_config?.format?.schema?.properties?.groups) {
+        const plan = { summary: 'Plates split by color, the rest by category.', storage: 'Your drawers fit it.', tips: ['Label each drawer.'], groups: [
+          { name: 'Plates', match: { kind: '', group: '', category: 'Plates', color_family: '', color: '', size: '', minifig: '', theme: '', condition: '', name_contains: '' }, split: 'color', why: 'You have lots of plates.' },
+          { name: 'Everything else', match: { kind: '', group: '', category: '', color_family: '', color: '', size: '', minifig: '', theme: '', condition: '', name_contains: '' }, split: 'category', why: 'Small groups.' }] };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ id: 'msg_p', type: 'message', role: 'assistant', model: j.model, content: [{ type: 'text', text: JSON.stringify(plan) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } }));
+      }
       const content = isToolResult
         ? [{ type: 'text', text: 'Tagged it as damaged.' }]
         : [{ type: 'tool_use', id: 'toolu_1', name: 'tag_damage', input: { item_id: 1, damaged: true, tags: ['Cracked'], severity: 'severe', move_to_damaged_bin: true } }];
@@ -150,7 +157,7 @@ test('cabinets can have their own style and take only some pieces', async () => 
 test('sorting advice ranks every style with reasons', async () => {
   const a = await call('/organize/advice');
   const meta = await call('/meta');
-  assert.equal(a.ranked.length, meta.strategies.length);
+  assert.equal(a.ranked.length, meta.strategies.filter((s) => s.id !== 'custom').length, 'the Claude-designed style is only ranked once there is a plan');
   assert.ok(a.ranked[0].score >= a.ranked.at(-1).score);
   assert.ok(a.ranked.every((r) => r.reasons.length > 0));
   assert.match(a.summary, /works best/);
@@ -355,4 +362,19 @@ test('old part numbers find the part BrickLink lists them under now', async () =
   const added = await call('/items', 'POST', { item_no: '3069b', color_id: 11, place: false });
   assert.equal(added.item.name, 'Tile 1 x 2');
   assert.equal(added.item.item_no, '3069');
+});
+
+test('Claude designs a storage plan sized to the pieces you have', async () => {
+  const plan = await call('/organize/design', 'POST', { goals: 'I sell on BrickLink' });
+  assert.equal(plan.groups.length, 2);
+  const plates = plan.preview.find((g) => g.name === 'Plates');
+  const owned = (await call('/items')).filter((i) => i.kind === 'part' && /^Plate\b/.test(i.name || ''));
+  assert.equal(plates.pieces, owned.reduce((n, i) => n + i.qty, 0), 'the preview counts the plates you own');
+  assert.equal(plates.drawers, new Set(owned.map((i) => i.color_name)).size, 'one drawer per plate color');
+  await call('/organize/custom', 'PUT', plan);
+  const moves = await call('/organize/plan?strategy=custom');
+  const keys = new Set([...moves.moves, ...moves.unplaced].map((m) => m.key));
+  assert.ok([...keys].some((k) => k.startsWith('Plates, ')), 'plates are split by color');
+  const saved = await call('/organize/custom');
+  assert.equal(saved.summary, plan.summary);
 });

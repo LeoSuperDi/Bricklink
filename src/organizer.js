@@ -137,6 +137,67 @@ STRATEGIES.pile = {
   key: (i) => pileKey(i),
 };
 
+// ---------------------------------------------------------------- designed by Claude
+// Claude looks at what you own and how many of each, and designs groups for your drawers.
+// The plan is a list of groups, checked in order; each matches pieces by the same fields as cabinet rules
+// and can split further (by color, exact part...) when it holds more than one drawer's worth.
+export const SPLITS = {
+  none: () => '',
+  color: (i) => i.color_name || 'Unknown color',
+  color_family: (i) => colorFamily(i.color_name),
+  category: (i) => partCategory(i),
+  part: (i) => `${i.item_no}${i.name ? ' ' + i.name : ''}`,
+  size: (i) => sizeClass(i.name),
+  minifig: (i) => minifigPartType(i) || partCategory(i),
+};
+export const customPlan = () => getSetting('custom_plan', null);
+const emptyMatch = (m) => !m || !Object.values(m).some((v) => v !== '' && v != null);
+export function customKey(i, plan = customPlan()) {
+  for (const g of plan?.groups || []) {
+    if (!emptyMatch(g.match) && !ruleMatches(g.match, i, '')) continue;
+    const sub = (SPLITS[g.split] || SPLITS.none)(i);
+    return sub ? `${g.name}, ${sub}` : g.name;
+  }
+  return partCategory(i);
+}
+STRATEGIES.custom = {
+  get label() { return customPlan() ? 'Designed by Claude' : 'Designed by Claude (not made yet)'; },
+  get description() { return customPlan()?.summary || 'Claude looks at what you own, how many of each, and your drawers, and designs a sorting plan just for you.'; },
+  best_for: 'Anyone who wants a plan that fits their own collection and storage rather than a standard one.',
+  pros: 'Groups are sized to how many pieces you have: big groups get split across drawers, small ones share.',
+  cons: 'Needs a Claude key. Redesign it when your collection changes a lot.',
+  get storage() { return customPlan()?.storage || 'Uses the drawers you have.'; },
+  key: (i) => customKey(i),
+};
+
+/** What you own and where it can go, for Claude to design a plan from. */
+export function inventoryProfile() {
+  const items = db.all('SELECT * FROM items').map(hydrate);
+  const parts = items.filter((i) => i.kind === 'part' || i.kind === 'other');
+  const tally = (list, fn, top = 60) => {
+    const m = new Map();
+    for (const i of list) { const k = fn(i) || 'Unknown'; const e = m.get(k) || { pieces: 0, lots: 0 }; e.pieces += i.qty || 1; e.lots += 1; m.set(k, e); }
+    return [...m.entries()].sort((a, b) => b[1].pieces - a[1].pieces).slice(0, top).map(([name, e]) => ({ name, ...e }));
+  };
+  const leaves = leafUnits();
+  const caps = leaves.filter((u) => u.capacity).map((u) => u.capacity).sort((a, b) => a - b);
+  return {
+    loose_pieces: parts.reduce((n, i) => n + (i.qty || 1), 0), lots: parts.length,
+    different_parts: new Set(parts.map((i) => i.item_no.toLowerCase())).size,
+    complete_minifigs: items.filter((i) => i.kind === 'minifig').reduce((n, i) => n + (i.qty || 1), 0),
+    sets: items.filter((i) => i.kind === 'set').reduce((n, i) => n + (i.qty || 1), 0),
+    by_category: tally(parts, partCategory), by_group: tally(parts, (i) => broadGroup(partCategory(i))),
+    by_color_family: tally(parts, (i) => colorFamily(i.color_name)), by_color: tally(parts, (i) => i.color_name, 25),
+    by_size: tally(parts, (i) => sizeClass(i.name)), by_minifig_part: tally(parts.filter((i) => minifigPartType(i)), minifigPartType),
+    by_condition: tally(items, (i) => conditionLabel(i.condition)), damaged_lots: items.filter((i) => i.damaged).length,
+    storage: {
+      drawers_for_parts: leaves.filter((u) => !u.is_damaged_bin && u.accepts !== 'sets' && u.accepts !== 'minifigs').length,
+      typical_drawer_capacity: caps.length ? caps[Math.floor(caps.length / 2)] : null,
+      cabinets: db.all('SELECT id, name, type FROM storage_units WHERE parent_id IS NULL').map((u) => ({ name: u.name, type: u.type, slots: leaves.filter((l) => unitPath(l.id).startsWith(u.name)).length })),
+    },
+  };
+}
+
 export function activeStrategy() {
   const s = getSetting('org_strategy', 'category');
   return STRATEGIES[s] ? s : 'category';
@@ -537,7 +598,7 @@ export function applyReorganize(plan) {
 
 // ---------------------------------------------------------------- advice
 // How specific each style's drawers are (1 = a big mixed tub, 5 = one exact thing per drawer).
-const PRECISION = { pile: 3, minifig_parts: 4, figures: 5, bulk: 1, size: 1, color_family: 2, theme: 2, color: 3, set: 3, category: 4, category_color: 5, part: 5 };
+const PRECISION = { custom: 4, pile: 3, minifig_parts: 4, figures: 5, bulk: 1, size: 1, color_family: 2, theme: 2, color: 3, set: 3, category: 4, category_color: 5, part: 5 };
 
 /** Score every style against the actual collection and storage, with reasons in plain sentences. */
 export function adviseStrategies() {
@@ -565,7 +626,7 @@ export function adviseStrategies() {
 
   // The more pieces you own, the more a specific style pays off.
   const target = pieces === 0 ? (drawers < 12 ? 2 : drawers < 40 ? 4 : 5) : pieces < 300 ? 2 : pieces < 1500 ? 3 : pieces < 6000 ? 4 : 5;
-  const ranked = Object.entries(STRATEGIES).map(([id, st]) => {
+  const ranked = Object.entries(STRATEGIES).filter(([id]) => id !== 'custom' || customPlan()).map(([id, st]) => {
     let groups = new Set(parts.map((i) => st.key(i))).size;
     if (id === 'pile') {
       const totals = new Map();
@@ -586,6 +647,7 @@ export function adviseStrategies() {
     } else if (pieces && !drawers) {
       reasons.push(`It makes ${groups} groups from your pieces. Add your storage to see if they fit.`);
     }
+    if (id === 'custom') { score += 25; reasons.push('Claude designed it for your pieces and drawers.'); }
     if (PRECISION[id] < target - 1) reasons.push('For a collection this size, its bins get big and slow to search.');
     if (PRECISION[id] > target + 1) reasons.push(pieces ? 'It is more detailed than a collection this size needs yet.' : 'It needs a lot of small drawers.');
     if (Math.abs(PRECISION[id] - target) <= 0.5) reasons.push(pieces ? 'It matches the size of your collection well.' : 'It suits the amount of storage you have.');
@@ -626,8 +688,8 @@ export function adviseStrategies() {
 
   const best = ranked[0];
   const summary = pieces
-    ? `For your ${pieces} loose pieces and ${drawers} drawers, ${best.label.toLowerCase()} works best.`
-    : drawers ? `You haven't added pieces yet. For ${drawers} drawers, ${best.label.toLowerCase()} is a good start; this updates as you add pieces.`
+    ? `For your ${pieces} loose pieces and ${drawers} drawers, ${best.label.toLowerCase().replace('claude', 'Claude')} works best.`
+    : drawers ? `You haven't added pieces yet. For ${drawers} drawers, ${best.label.toLowerCase().replace('claude', 'Claude')} is a good start; this updates as you add pieces.`
       : 'Add your storage and some pieces, and this will recommend a style for your collection.';
   return { stats, summary, recommended: best.id, ranked, tips };
 }

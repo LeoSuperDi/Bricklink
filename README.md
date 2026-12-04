@@ -4,6 +4,7 @@ A Mac app for your LEGO collection. It combines:
 
 - **Scanning like Brickognize.** Drop a photo, paste one, or hold a piece up to your MacBook's webcam to identify parts, sets and minifigs.
 - **Seller dashboard.** Sales for today, yesterday and the last 7 days, a 30-day sales chart, weekly sales bars, what needs attention, and your store limits (BrickLink API calls, listings sent, storage space).
+- **Storage designed by Claude.** On the Sorting page, Claude looks at what you own, how many of each piece, and your drawers, and designs groups sized to fit: big groups split across drawers by color or part, small ones share. You see the pieces and drawers per group, ask for changes, then get the list of moves.
 - **Price check.** What any set, minifig or part sells for on BrickLink, and part out a set into your inventory (uses BrickLink's set contents, no other keys needed).
 - **Updates itself.** Each build is posted as a GitHub Release; the app checks for a newer one on launch and every 6 hours (or BrickVault → Check for Updates…), downloads it and restarts. Keep the app in Applications.
 - **An organizer that tells you where things go.** Each time you add something, BrickVault shows you which cabinet and drawer to put it in, based on the sorting style you picked.

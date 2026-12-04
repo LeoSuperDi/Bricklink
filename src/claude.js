@@ -3,7 +3,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import crypto from 'node:crypto';
 import { db, hydrate, getSetting, logActivity } from './db.js';
-import { suggestLocation, applyPlacement, unitPath, STRATEGIES, activeStrategy, adviseStrategies, pileReport } from './organizer.js';
+import { suggestLocation, applyPlacement, unitPath, STRATEGIES, activeStrategy, adviseStrategies, pileReport, inventoryProfile, customKey, SPLITS } from './organizer.js';
 import { catalogSearch, catalogResolve } from './partsdb.js';
 import { listOrders, getOrder } from './orders.js';
 import { lookupValue } from './integrations.js';
@@ -320,4 +320,70 @@ function friendlyError(e) {
   if (e instanceof Anthropic.APIConnectionError) return Object.assign(new Error('Claude: could not reach the Anthropic API. Check your internet connection.'), { status: 502 });
   if (e instanceof Anthropic.APIError) return Object.assign(new Error(`Claude API error ${e.status}: ${e.message}`), { status: 502 });
   return e;
+}
+
+// ---------------------------------------------------------------- storage plan designer
+const MATCH_FIELDS = ['kind', 'group', 'category', 'color_family', 'color', 'size', 'minifig', 'theme', 'condition', 'name_contains'];
+const PLAN_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    summary: { type: 'string' },
+    storage: { type: 'string' },
+    groups: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          name: { type: 'string' },
+          match: { type: 'object', additionalProperties: false, properties: Object.fromEntries(MATCH_FIELDS.map((f) => [f, { type: 'string' }])), required: MATCH_FIELDS },
+          split: { type: 'string', enum: Object.keys(SPLITS) },
+          why: { type: 'string' },
+        },
+        required: ['name', 'match', 'split', 'why'],
+      },
+    },
+    tips: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['summary', 'storage', 'groups', 'tips'],
+};
+
+/** Ask Claude to design a sorting plan from what you own, how many of each, and your drawers. */
+export async function designStorage(goals = '') {
+  const profile = inventoryProfile();
+  const c = client();
+  try {
+    const response = await c.beta.messages.create({
+      ...BASE(),
+      output_config: { effort: effort(), format: { type: 'json_schema', schema: PLAN_SCHEMA } },
+      max_tokens: 16000,
+      messages: [{ role: 'user', content: `Design a storage plan for this LEGO seller's loose parts. It decides which drawer every piece goes in.
+
+Their inventory and storage, with piece counts (JSON):
+${JSON.stringify(profile)}
+${goals ? `\nWhat they want: ${goals}\n` : ''}
+How the plan works:
+- "groups" is an ordered list. Each piece goes to the FIRST group whose "match" fits it; put specific groups before broad ones, and end with a catch-all group whose match fields are all "".
+- match fields (use "" for "any"; values must be copied exactly from the names in the inventory data): kind (part|minifig|set|other), group (from by_group), category (from by_category), color_family (from by_color_family), color (from by_color), size (from by_size), minifig (from by_minifig_part), theme, condition (from by_condition), name_contains (a word in the part name).
+- "split" subdivides a group into one drawer per value: none, color, color_family, category, part (exact part number), size, minifig (minifig part type).
+- Size it to how many pieces they have: with typical_drawer_capacity and drawers_for_parts, aim for the total number of drawers (groups x their splits) to fit the drawers they have, with room to grow. Split a group only when it holds more than about one drawer's worth; merge small categories into a shared group so no drawer sits mostly empty. If they have no storage yet, suggest how many drawers to get in "storage".
+- They sell on BrickLink, so pieces should be quick to find by part and color when picking orders.
+- Keep group names short, like drawer labels ("Plates", "Minifig heads", "Technic pins").
+"summary": 1-2 plain sentences on the plan and why it fits their collection. "storage": what storage it needs. "tips": up to 4 short practical tips.` }],
+    });
+    if (response.stop_reason === 'refusal') throw Object.assign(new Error('Claude declined to design a plan.'), { status: 422 });
+    const plan = JSON.parse(response.content.find((b) => b.type === 'text')?.text || '{}');
+    return { ...plan, preview: previewPlan(plan), designed_at: new Date().toISOString() };
+  } catch (e) { throw friendlyError(e); }
+}
+
+/** How the plan splits what you own: drawers and pieces per group. */
+export function previewPlan(plan) {
+  const parts = db.all("SELECT * FROM items WHERE kind IN ('part','other')").map(hydrate);
+  const groups = new Map((plan.groups || []).map((g) => [g.name, { name: g.name, drawers: new Set(), pieces: 0 }]));
+  for (const i of parts) {
+    const key = customKey(i, plan);
+    const g = [...groups.values()].sort((a, b) => b.name.length - a.name.length).find((x) => key === x.name || key.startsWith(x.name + ', '));
+    if (g) { g.drawers.add(key); g.pieces += i.qty || 1; }
+  }
+  return [...groups.values()].map((g) => ({ name: g.name, drawers: g.drawers.size, pieces: g.pieces }));
 }

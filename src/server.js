@@ -12,7 +12,7 @@ import * as orders from './orders.js';
 import * as store from './store.js';
 import { cachedImage, savePhoto, photoFile, removePhoto } from './images.js';
 import { rememberBrickLink, colorsFor, catalogFind, catalogResolve, catalogSearch, catalogStats, importBrickLink, clearBrickLink } from './partsdb.js';
-import { chat, resetChat, analyzePhoto, collectionSummary } from './claude.js';
+import { chat, resetChat, analyzePhoto, collectionSummary, designStorage, previewPlan } from './claude.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
@@ -562,6 +562,16 @@ export function createApp() {
     res.json(r);
   });
 
+  app.post('/api/organize/design', ah(async (req, res) => res.json(await designStorage(String(req.body?.goals || '').slice(0, 1000)))));
+  app.get('/api/organize/custom', (req, res) => { const p = getSetting('custom_plan', null); res.json(p ? { ...p, preview: previewPlan(p) } : null); });
+  app.put('/api/organize/custom', (req, res) => {
+    const p = req.body || {};
+    if (!Array.isArray(p.groups) || !p.groups.length) return res.status(400).json({ error: 'The plan has no groups.' });
+    const { preview, ...plan } = p;
+    setSetting('custom_plan', plan);
+    logActivity('organize', `Saved Claude's storage plan (${plan.groups.length} groups)`);
+    res.json({ ok: true });
+  });
   app.get('/api/organize/plan', (req, res) => {
     const s = STRATEGIES[req.query.strategy] ? req.query.strategy : activeStrategy();
     res.json(planReorganize(s));

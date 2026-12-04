@@ -922,20 +922,58 @@ views.organize = async (root) => {
   let selected = current;
   const labelOf = (id) => meta.strategies.find((x) => x.id === id)?.label || id;
 
+  // Claude designs a plan from what you own, how many of each, and your drawers.
+  const designBox = h('div');
+  root.append(designBox);
+  const saved = await api('/organize/custom');
+  const SPLIT_TEXT = { none: 'one drawer', color: 'a drawer per color', color_family: 'a drawer per color family', category: 'a drawer per category', part: 'a drawer per part', size: 'a drawer per size', minifig: 'a drawer per minifig part' };
+  const FIELD_TEXT = { kind: '', group: '', category: '', color_family: '', color: '', size: '', minifig: '', theme: 'theme ', condition: 'condition ', name_contains: 'name has ' };
+  const takes = (m) => { const bits = Object.entries(m || {}).filter(([, v]) => v).map(([k, v]) => `${FIELD_TEXT[k] ?? ''}${v}`); return bits.length ? bits.join(', ') : 'Everything else'; };
+  function showPlan(plan, fresh) {
+    const byName = Object.fromEntries((plan.preview || []).map((g) => [g.name, g]));
+    const total = (plan.preview || []).reduce((n, g) => n + g.drawers, 0);
+    const goals = h('textarea', { rows: 2, placeholder: 'Optional: anything Claude should know, like "mostly minifig parts" or "I have two 44-drawer cabinets"' });
+    designBox.replaceChildren(section(fresh ? 'Claude’s plan for your storage' : 'Your plan from Claude',
+      actions(
+        h('button', { class: 'btn', onclick: () => design(goals.value) }, fresh ? 'Try again' : 'Redesign'),
+        fresh ? h('button', { class: 'btn primary', onclick: async () => {
+          try { await api('/organize/custom', { method: 'PUT', body: plan }); await loadMeta(); toast('Saved. Here are the moves to switch to it.'); go('organize'); setTimeout(() => document.querySelector('.strategy[data-id="custom"]')?.click(), 400); } catch (e) { fail(e); }
+        } }, 'Use this plan') : (current !== 'custom' ? h('button', { class: 'btn primary', onclick: () => pick('custom', true) }, 'See the moves') : h('span', { class: 'chip ok' }, 'In use'))),
+      h('p', { style: { margin: '0 0 6px', fontSize: '16px', maxWidth: '75ch' } }, plan.summary),
+      h('p', { class: 'muted', style: { margin: '0 0 14px' } }, `${plural(plan.groups.length, 'group')}${total ? `, ${plural(total, 'drawer')} for what you have now` : ''}. ${plan.storage}`),
+      h('table', { class: 'list' }, h('thead', {}, h('tr', {}, h('th', {}, 'Group'), h('th', {}, 'Takes'), h('th', {}, 'Split into'), h('th', { class: 'num' }, 'Pieces'), h('th', { class: 'num' }, 'Drawers'))),
+        h('tbody', {}, plan.groups.map((g) => h('tr', { title: g.why }, h('td', {}, h('b', {}, g.name), h('div', { class: 'sub2' }, g.why)), h('td', {}, takes(g.match)), h('td', {}, SPLIT_TEXT[g.split] || g.split),
+          h('td', { class: 'num' }, num(byName[g.name]?.pieces)), h('td', { class: 'num' }, num(byName[g.name]?.drawers)))))),
+      plan.tips?.length ? h('ul', { class: 'tips' }, plan.tips.map((t) => h('li', {}, t))) : null,
+      h('div', { style: { marginTop: '14px' } }, fld('Ask for changes', goals))));
+  }
+  function designIntro() {
+    const goals = h('textarea', { rows: 2, placeholder: 'Optional: anything Claude should know, like "mostly minifig parts" or "I have two 44-drawer cabinets"' });
+    designBox.replaceChildren(section('Have Claude design your storage',
+      h('p', { class: 'muted', style: { margin: '0 0 14px', maxWidth: '70ch' } }, 'Instead of a standard style, Claude looks at what you own, how many of each piece, and your drawers, then makes groups sized to fit: big groups split across drawers, small ones share.'),
+      h('div', { class: 'col', style: { maxWidth: '640px' } }, goals,
+        h('div', { class: 'row' }, meta.keys.anthropic ? h('button', { class: 'btn primary', onclick: () => design(goals.value) }, 'Design my storage') : h('a', { class: 'btn primary', href: '#/settings' }, 'Connect Claude first')))));
+  }
+  async function design(goals) {
+    designBox.replaceChildren(section('Have Claude design your storage', spinner('Claude is looking at your pieces and drawers. This takes about a minute.')));
+    try { showPlan(await api('/organize/design', { method: 'POST', body: { goals } }), true); } catch (e) { fail(e); saved ? showPlan(saved, false) : designIntro(); }
+  }
+  if (saved) showPlan(saved, false); else designIntro();
+
   // What's best for this collection
   root.append(h('section', { class: 'card' },
     h('div', { class: 'section-title' }, h('h2', {}, 'What works best for you')),
     h('p', { class: 'lede', style: { margin: '0 0 14px' } }, advice.summary),
     h('div', { class: 'row' },
-      advice.recommended !== current ? h('button', { class: 'btn primary', onclick: () => pick(advice.recommended, true) }, `Look at ${labelOf(advice.recommended).toLowerCase()}`) : h('span', { class: 'chip ok' }, 'That’s the style you use'),
+      advice.recommended !== current ? h('button', { class: 'btn primary', onclick: () => pick(advice.recommended, true) }, `Look at ${labelOf(advice.recommended).toLowerCase().replace('claude', 'Claude')}`) : h('span', { class: 'chip ok' }, 'That’s the style you use'),
       meta.keys.anthropic ? h('button', { class: 'btn ghost', onclick: () => { chatState.pending = `Explain which sorting style is best for my collection and storage, and why. The app recommends ${labelOf(advice.recommended)}. Should I use different styles for different cabinets?`; go('claude'); } }, 'Ask Claude to explain') : null),
     advice.tips.length ? h('ul', { class: 'tips' }, advice.tips.map((t) => h('li', {}, t))) : null));
 
   // The styles
   const detail = h('div');
-  const list = h('div', { class: 'strategies', role: 'radiogroup', 'aria-label': 'Sorting style' }, meta.strategies.map((st) => {
+  const list = h('div', { class: 'strategies', role: 'radiogroup', 'aria-label': 'Sorting style' }, meta.strategies.filter((st) => st.id !== 'custom' || saved).map((st) => {
     const r = rank[st.id];
-    const fitText = !advice.stats.pieces ? null : !advice.stats.drawers ? `${plural(r.groups, 'group')}` : r.fits ? `${plural(r.groups, 'group')}, fits your drawers` : `${plural(r.groups, 'group')}, needs ${plural(r.groups - advice.stats.drawers, 'more drawer')}`;
+    const fitText = !r || !advice.stats.pieces ? null : !advice.stats.drawers ? `${plural(r.groups, 'group')}` : r.fits ? `${plural(r.groups, 'group')}, fits your drawers` : `${plural(r.groups, 'group')}, needs ${plural(r.groups - advice.stats.drawers, 'more drawer')}`;
     const c = h('button', { type: 'button', role: 'radio', 'aria-checked': String(st.id === selected), class: 'strategy' + (st.id === selected ? ' on' : ''), 'data-id': st.id },
       h('span', { class: 'radio' }),
       h('h3', {}, st.label, st.id === current ? h('small', {}, 'In use') : null, st.id === advice.recommended ? h('small', { class: 'rec' }, 'Best fit') : null),
@@ -982,8 +1020,8 @@ views.organize = async (root) => {
     return h('tr', {},
       h('td', {}, h('b', {}, u.name), h('div', { class: 'sub2' }, (u.children ? plural(u.children, u.type === 'case' ? 'slot' : 'drawer') : u.type) + (u.is_damaged_bin ? ', damaged pieces only' : ''))),
       h('td', {}, h('select', { 'aria-label': `Sorting style for ${u.name}`, onchange: (e) => save({ strategy: e.target.value || null }) },
-        h('option', { value: '' }, `Default: ${labelOf(current).toLowerCase()}`),
-        meta.strategies.map((x) => h('option', { value: x.id, selected: u.strategy === x.id }, x.label)))),
+        h('option', { value: '' }, `Default: ${labelOf(current).toLowerCase().replace('claude', 'Claude')}`),
+        meta.strategies.filter((x) => x.id !== 'custom' || saved).map((x) => h('option', { value: x.id, selected: u.strategy === x.id }, x.label)))),
       h('td', {}, h('div', { class: 'row', style: { flexWrap: 'nowrap', gap: '8px' } },
         h('select', { 'aria-label': `What ${u.name} takes`, onchange: (e) => { kind = e.target.value; value = ''; renderValue(); if (!kind) saveRule(); } }, RULE_KINDS.map(([k, l]) => h('option', { value: k, selected: kind === k }, l))),
         valueBox)));
@@ -1006,7 +1044,7 @@ views.organize = async (root) => {
         h('dt', {}, 'Good'), h('dd', {}, st.pros),
         h('dt', {}, 'Watch out'), h('dd', {}, st.cons),
         h('dt', {}, 'Storage it needs'), h('dd', {}, st.storage),
-        r.reasons.length ? [h('dt', {}, 'For your collection'), h('dd', {}, r.reasons.join(' '))] : null),
+        r?.reasons.length ? [h('dt', {}, 'For your collection'), h('dd', {}, r.reasons.join(' '))] : null),
       selected === 'pile' ? pileSettings() : null));
   }
   function pileSettings() {
@@ -1028,7 +1066,7 @@ views.organize = async (root) => {
     planBox.replaceChildren(spinner('Working out the moves'));
     const plan = await api('/organize/plan?strategy=' + selected);
     const isCurrent = selected === current;
-    planBox.replaceChildren(section(isCurrent ? 'Tidy up' : `Switch to ${labelOf(selected).toLowerCase()}`,
+    planBox.replaceChildren(section(isCurrent ? 'Tidy up' : `Switch to ${labelOf(selected).toLowerCase().replace('claude', 'Claude')}`,
       actions(plan.moves.length ? h('button', { class: 'btn', onclick: () => window.print() }, 'Print the list') : null,
         h('button', { class: 'btn primary', disabled: !plan.moves.length && isCurrent, onclick: async () => {
           if (plan.moves.length && !confirm(`Record ${plural(plan.moves.length, 'move')}? Then move the pieces by hand using the list.`)) return;

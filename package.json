@@ -59,13 +59,21 @@
             "arm64",
             "x64"
           ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
         }
       ],
       "identity": "-",
       "hardenedRuntime": false,
       "extendInfo": {
         "NSCameraUsageDescription": "BrickVault uses the camera to scan LEGO parts, sets and minifigs."
-      }
+      },
+      "artifactName": "BrickVault-${version}-${arch}-mac.${ext}"
     },
     "dmg": {
       "title": "Install BrickVault",

@@ -54,6 +54,7 @@ const pct = (v) => (v == null || !Number.isFinite(Number(v)) ? '–' : `${v >= 0
 const colorHex = (id) => meta.colors.find((c) => c.id === Number(id))?.hex;
 const swatch = (item) => (item.color_name ? h('span', { class: 'swatch', style: { background: '#' + (colorHex(item.color_id) || 'ccc') }, title: item.color_name }) : null);
 const kindLabel = { part: 'Part', set: 'Set', minifig: 'Minifig', other: 'Other' };
+const num = (n) => Number(n || 0).toLocaleString();
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const DAMAGE_TAGS = ['Scratched', 'Cracked', 'Stress marks', 'Bite marks', 'Yellowed', 'Sun faded', 'Worn print', 'Sticker residue',
@@ -278,35 +279,63 @@ const views = {};
 
 // ---------------------------------------------------------------- overview
 views.dashboard = async (root) => {
-  const [p, activity, storage] = await Promise.all([api('/portfolio'), api('/activity'), loadStorage()]);
-  const s = p.summary;
-  const leaves = storage.filter((u) => !u.children);
-  const usedUnits = leaves.filter((u) => u.pieces > 0).length;
-  root.append(viewHead('Overview', null, h('a', { class: 'btn primary', href: '#/scan' }, 'Scan a piece')));
+  const [sales, st, storage, activity] = await Promise.all([api('/sales?days=30'), api('/store').catch(() => null), loadStorage(), api('/activity')]);
+  const days = sales.days;
+  const sum = (list) => ({ sales: list.reduce((n, d) => n + d.sales, 0), orders: list.reduce((n, d) => n + d.orders, 0), items: list.reduce((n, d) => n + d.items, 0) });
+  const today = sum(days.slice(-1)), yesterday = sum(days.slice(-2, -1)), week = sum(days.slice(-7));
+  const sm = st?.summary;
+  root.append(viewHead('Dashboard', null, h('a', { class: 'btn', href: '#/orders' }, 'Orders'), h('a', { class: 'btn primary', href: '#/scan' }, 'Scan a piece')));
+  root.append(h('p', { class: 'hello' }, meta.keys.bricklink ? 'Sales from your BrickLink store and the orders you add here.' : 'Connect BrickLink in Settings to bring in your store’s orders automatically.'));
 
-  if (!s.lots) {
-    root.append(h('p', { class: 'lede' }, storage.length
-      ? 'Your storage is set up. Scan your first piece and BrickVault will tell you which drawer it goes in.'
-      : 'Start by adding the drawers, bins and boxes you own. Then every piece you scan gets a place.'),
-    h('div', { class: 'row' }, storage.length ? h('a', { class: 'btn primary', href: '#/scan' }, 'Scan your first piece') : h('a', { class: 'btn primary', href: '#/storage' }, 'Set up storage')));
-    return;
-  }
-  root.append(h('p', { class: 'lede' }, 'You have ', h('b', {}, plural(s.pieces, 'piece')), ` in ${plural(s.lots, 'lot')}, spread over ${plural(usedUnits, 'drawer')}.`,
-    s.value ? [' It’s worth ', h('b', {}, money(s.value)), s.cost ? `, and you paid ${money(s.cost)}.` : '.'] : null));
+  const cal = '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>';
+  const icon = (d) => { const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); el.setAttribute('viewBox', '0 0 24 24'); el.innerHTML = d; return el; };
+  const period = (title, x, d) => h('div', { class: 'period' }, h('h2', {}, title, icon(d)),
+    h('dl', {}, h('dt', {}, 'Sales'), h('dd', {}, money(x.sales)), h('dt', {}, 'Orders'), h('dd', {}, num(x.orders)), h('dt', {}, 'Items sold'), h('dd', {}, num(x.items))));
+  root.append(h('div', { class: 'periods' },
+    period('Today', today, '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M5 19l1.4-1.4M17.6 6.4L19 5"/>'),
+    period('Yesterday', yesterday, cal),
+    period('Last 7 days', week, cal + '<path d="M8 14h2M12 14h2M16 14h0M8 17h2"/>')));
+
+  // Weekly bars: one per day, filled to that day's share of the best day.
+  const last7 = days.slice(-7); const top = Math.max(...last7.map((d) => d.sales), 0);
+  const week7 = h('div', { class: 'week' }, last7.map((d) => h('div', { class: 'wk', title: `${new Date(d.date + 'T12:00').toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}: ${money(d.sales)}, ${plural(d.orders, 'order')}` },
+    h('div', { class: 'track' }, h('div', { class: 'fill', style: { height: top ? `${Math.max(4, (d.sales / top) * 100)}%` : '0' } })),
+    h('div', { class: 'day' }, new Date(d.date + 'T12:00').toLocaleDateString(undefined, { weekday: 'short' })))));
+  root.append(h('div', { class: 'dash' },
+    section('Sales, last 30 days', lineChart([
+      { name: 'Sales', color: VALUE, points: days.map((d) => ({ x: d.date, y: d.sales })) }])),
+    section('Weekly sales', week7)));
+
+  // Store limits: rings for the things that run out.
+  const ring = (value, max, label, sub) => {
+    const p = max ? Math.min(1, value / max) : 0; const r = 46, c = 2 * Math.PI * r;
+    const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); el.setAttribute('viewBox', '0 0 112 112');
+    el.innerHTML = `<circle cx="56" cy="56" r="${r}" fill="none" stroke="#e8eef8" stroke-width="10"/>
+      ${p > 0 ? '' : '<!--'}<circle cx="56" cy="56" r="${r}" fill="none" stroke="${p >= 0.85 ? '#dc2626' : '#2563eb'}" stroke-width="10" stroke-linecap="round" stroke-dasharray="${c * p} ${c}" transform="rotate(-90 56 56)"/>${p > 0 ? '' : '-->'}
+      <text x="56" y="62" text-anchor="middle" font-size="22" font-weight="700" fill="#1e2a4a">${Math.round(p * 100)}%</text>`;
+    return h('div', { class: 'ring' }, el, h('b', {}, label), h('span', {}, sub));
+  };
+  const leaves = storage.filter((u) => !u.children && u.capacity);
+  const cap = leaves.reduce((n, u) => n + u.capacity, 0), used = leaves.reduce((n, u) => n + Math.min(u.pieces, u.capacity), 0);
+  const budget = sm ? sm.calls_today + sm.calls_left : 0;
+  const rings = [
+    sm && budget ? ring(sm.calls_today, budget, 'BrickLink calls today', `${num(sm.calls_today)} of ${num(budget)}`) : null,
+    sm && sm.listed ? ring(sm.on_bricklink, sm.listed, 'Listings on BrickLink', `${num(sm.on_bricklink)} of ${num(sm.listed)}`) : null,
+    cap ? ring(used, cap, 'Storage space used', `${num(used)} of ${num(cap)} pieces`) : null].filter(Boolean);
 
   const todo = [];
-  if (s.unsorted) todo.push([`${plural(s.unsorted, 'item')} without a place`, h('a', { class: 'btn sm', href: '#/organize' }, 'Put them away')]);
-  if (p.damaged.lots) todo.push([`${plural(p.damaged.lots, 'damaged lot')}, ${plural(p.damaged.qty, 'piece')}`, h('a', { class: 'btn sm', href: '#/inventory?damaged=1' }, 'Review')]);
-  for (const u of leaves.filter((x) => x.capacity && x.pieces / x.capacity >= 0.85)) todo.push([`${u.path} is ${Math.round((u.pieces / u.capacity) * 100)}% full`, h('a', { class: 'btn sm', href: `#/storage?hl=${u.id}` }, 'Show')]);
-  if (!meta.keys.brickeconomy && !meta.keys.bricklink) todo.push(['Connect BrickEconomy or BrickLink to see what things are worth', h('a', { class: 'btn sm', href: '#/settings' }, 'Settings')]);
+  if (sales.to_ship) todo.push([`${plural(sales.to_ship, 'order')} to pack and ship`, h('a', { class: 'btn sm', href: '#/orders' }, 'Open')]);
+  if (sm?.changes) todo.push([`${plural(sm.changes, 'listing change')} waiting to send to BrickLink`, h('a', { class: 'btn sm', href: '#/store' }, 'Review')]);
+  if (sm?.alerts) todo.push([`${plural(sm.alerts, 'minifig')} jumped in price`, h('a', { class: 'btn sm', href: '#/store' }, 'Check')]);
+  if (sm?.unlisted) todo.push([`${plural(sm.unlisted, 'item')} in stock but not listed`, h('a', { class: 'btn sm', href: '#/store' }, 'List')]);
+  for (const u of storage.filter((x) => !x.children && x.capacity && x.pieces / x.capacity >= 0.85)) todo.push([`${u.path} is ${Math.round((u.pieces / u.capacity) * 100)}% full`, h('a', { class: 'btn sm', href: `#/storage?hl=${u.id}` }, 'Show')]);
+  if (!meta.keys.bricklink) todo.push(['Connect BrickLink to sync your store, prices and orders', h('a', { class: 'btn sm', href: '#/settings' }, 'Settings')]);
   if (!meta.keys.anthropic) todo.push(['Connect Claude to ask questions and check photos for damage', h('a', { class: 'btn sm', href: '#/settings' }, 'Settings')]);
 
-  root.append(h('div', { class: 'grid2' },
-    section('Needs attention', todo.length ? h('ul', { class: 'todo' }, todo.map(([t, a]) => h('li', {}, h('span', {}, t), a))) : h('p', { class: 'muted' }, 'Nothing. Everything has a place.')),
-    section('Recent changes', h('ul', { class: 'activity' }, activity.slice(0, 9).map((a) => h('li', {}, h('span', {}, a.detail), h('time', {}, new Date(a.at + 'Z').toLocaleDateString())))))));
-  root.append(section('Value over time', lineChart([
-    { name: 'Worth', color: VALUE, points: p.snapshots.map((x) => ({ x: x.date, y: x.total_value })) },
-    { name: 'Paid', color: PAID, points: p.snapshots.map((x) => ({ x: x.date, y: x.total_cost })) }])));
+  root.append(h('div', { class: 'dash' },
+    section('Needs attention', todo.length ? h('ul', { class: 'todo' }, todo.map(([t, a]) => h('li', {}, h('span', {}, t), a))) : h('p', { class: 'muted' }, 'Nothing right now.'),
+      activity.length ? [h('h3', { style: { marginTop: '18px' } }, 'Recent changes'), h('ul', { class: 'activity' }, activity.slice(0, 6).map((a) => h('li', {}, h('span', {}, a.detail), h('time', {}, new Date(a.at + 'Z').toLocaleDateString()))))] : null),
+    section('Store limits', rings.length ? h('div', { class: 'rings' }, rings) : h('p', { class: 'muted' }, 'Connect BrickLink and add storage to see your limits here.'))));
 };
 
 // ---------------------------------------------------------------- scan & add
@@ -1019,45 +1048,12 @@ views.organize = async (root) => {
   preview();
 };
 
-// ---------------------------------------------------------------- collection value
 function stat(label, value, sub) {
   return h('div', { class: 'stat' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, value), sub != null ? h('div', { class: 'sub' }, sub) : null);
 }
-views.portfolio = async (root) => {
-  root.append(viewHead('Collection value', 'What your sets and minifigs are worth compared with what you paid.',
-    h('button', { class: 'btn', onclick: (e) => refresh(e.currentTarget, true) }, 'Update values, parts too'),
-    h('button', { class: 'btn primary', onclick: (e) => refresh(e.currentTarget, false) }, 'Update values')));
-  async function refresh(btn, parts) {
-    btn.disabled = true; const t = btn.textContent; btn.textContent = 'Updating';
-    try { const r = await api('/portfolio/refresh', { method: 'POST', body: { include_parts: parts } }); toast(`Updated ${r.updated}.${r.failed ? ` ${r.failed} failed: ${r.errors[0]}` : ''}`, r.failed && !r.updated); go('portfolio'); } catch (e) { fail(e); }
-    btn.disabled = false; btn.textContent = t;
-  }
-  const p = await api('/portfolio');
-  const s = p.summary;
-  root.append(h('div', { class: 'stats' },
-    stat('Worth', money(s.value)), stat('Paid', money(s.cost)),
-    s.cost ? stat(s.gain >= 0 ? 'Gain' : 'Loss', h('span', { class: s.gain >= 0 ? 'pos' : 'neg' }, money(Math.abs(s.gain))), pct((s.gain / s.cost) * 100)) : null,
-    ...s.by_kind.map((k) => stat(kindLabel[k.kind] + 's', money(k.value), plural(k.qty, 'piece')))));
-  root.append(h('div', { class: 'grid2' },
-    section('Over time', lineChart([
-      { name: 'Worth', color: VALUE, points: p.snapshots.map((x) => ({ x: x.date, y: x.total_value })) },
-      { name: 'Paid', color: PAID, points: p.snapshots.map((x) => ({ x: x.date, y: x.total_cost })) }])),
-    section('By theme', p.by_theme.length ? h('div', { class: 'col', style: { gap: '10px' } }, p.by_theme.slice(0, 10).map((t) => {
-      const max = p.by_theme[0].value || 1;
-      return h('div', {}, h('div', { class: 'row small', style: { justifyContent: 'space-between' } }, h('span', {}, t.theme), h('b', {}, money(t.value))), h('div', { class: 'bar' }, h('i', { style: { width: (t.value / max) * 100 + '%' } })));
-    })) : h('p', { class: 'muted' }, 'Nothing yet.'))));
-  root.append(section('Sets and minifigs', p.holdings.length ? h('table', { class: 'list' }, h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'Qty'), h('th', {}, 'Item'), h('th', {}, 'Theme'), h('th', {}, 'Condition'), h('th', { class: 'num' }, 'Paid'), h('th', { class: 'num' }, 'Worth'), h('th', { class: 'num' }, 'Change'))),
-    h('tbody', {}, p.holdings.map((r) => h('tr', { class: 'click', onclick: () => openItem(r.id, () => go('portfolio')) },
-      h('td', {}, img(r.image_url)), h('td', { class: 'num qty' }, `${r.qty}x`), h('td', {}, h('div', { class: 'itemno' }, r.name || r.item_no), h('div', { class: 'sub2' }, r.item_no)), h('td', {}, r.theme || '–'),
-      h('td', {}, r.sealed ? 'Sealed' : r.condition === 'new' ? 'New' : 'Used', r.damaged ? [' ', h('span', { class: 'chip dmg' }, 'Damaged')] : null),
-      h('td', { class: 'num' }, money(r.purchase_price)), h('td', { class: 'num' }, money(r.total_value)),
-      h('td', { class: 'num ' + (r.gain >= 0 ? 'pos' : 'neg') }, r.gain != null ? pct(r.gain_pct) : '–')))))
-    : h('p', { class: 'muted' }, 'Add sets or minifigs to track what they’re worth.')));
-};
-
 // ---------------------------------------------------------------- set lookup
 views.lookup = async (root, params) => {
-  root.append(viewHead('Set lookup', 'Price, growth, retirement and forecasts for any set or minifig.'));
+  root.append(viewHead('Price check', 'What a set, minifig or part sells for on BrickLink, and how many you have.'));
   const kindSel = h('select', { style: { width: 'auto' }, 'aria-label': 'Type' }, h('option', { value: 'set' }, 'Set'), h('option', { value: 'minifig' }, 'Minifig'), h('option', { value: 'part' }, 'Part'));
   const q = h('input', { type: 'text', 'aria-label': 'Number', placeholder: '10305, 75192, sw0002', value: params.get('no') || '', style: { maxWidth: '320px' }, onkeydown: (e) => { if (e.key === 'Enter') run(); } });
   const out = h('div', { style: { marginTop: '28px' } });
@@ -1086,59 +1082,26 @@ views.lookup = async (root, params) => {
             h('dt', {}, 'Forecast in 2 years'), h('dd', {}, money(be.forecast_2y)), h('dt', {}, 'Forecast in 5 years'), h('dd', {}, money(be.forecast_5y))) : null,
           pg ? h('p', { class: 'small muted', style: { margin: 0 } }, `Sold on BrickLink in the last 6 months: new ${money(pg.new?.min)} to ${money(pg.new?.max)}, used ${money(pg.used?.min)} to ${money(pg.used?.max)}.`) : null,
           r.errors.length ? h('p', { class: 'small', style: { color: 'var(--red)', margin: 0 } }, r.errors.join(' ')) : null,
-          !Object.keys(r.sources).length && !r.errors.length ? h('p', { class: 'small muted', style: { margin: 0 } }, 'Connect BrickEconomy, BrickLink or Rebrickable in Settings to see prices here.') : null,
+          !Object.keys(r.sources).length && !r.errors.length ? h('p', { class: 'small muted', style: { margin: 0 } }, 'Connect BrickLink in Settings to see prices here.') : null,
           h('div', { class: 'row' },
             h('button', { class: 'btn primary', onclick: () => { go('scan'); setTimeout(() => { const m = $('#manualNo'); if (m) { m.value = no; m.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); } }, 80); } }, 'Add to inventory'),
-            h('button', { class: 'btn', onclick: async () => { await api('/wishlist', { method: 'POST', body: { kind: kindSel.value, item_no: no, name: r.name, image_url: r.image_url } }); toast('Added to your wishlist.'); } }, 'Add to wishlist'),
-            kindSel.value === 'set' ? h('a', { class: 'btn ghost', href: `#/build?no=${encodeURIComponent(no)}` }, 'Check if I can build it') : null)),
+            kindSel.value === 'set' ? h('button', { class: 'btn', onclick: async (e) => {
+              if (!confirm(`Add every part and minifig from set ${no} to your inventory? Each one is filed in a drawer.`)) return;
+              e.currentTarget.disabled = true;
+              try { const p = await api(`/sets/${encodeURIComponent(no)}/partout`, { method: 'POST', body: { condition: 'used' } }); toast(`Added ${plural(p.lots, 'lot')}, ${p.placed} filed in drawers.`); } catch (er) { fail(er); }
+              e.currentTarget.disabled = false;
+            } }, 'Part it out') : null)),
         h('div', { class: 'col', style: { gap: '28px' } },
           section('Price history', lineChart(be?.history?.length
-            ? [{ name: 'New, from BrickEconomy', color: VALUE, points: be.history.map((x) => ({ x: x.date, y: x.value })) }]
+            ? [{ name: 'New', color: VALUE, points: be.history.map((x) => ({ x: x.date, y: x.value })) }]
             : [{ name: 'New', color: VALUE, points: r.history.map((x) => ({ x: x.date, y: x.value_new })) }, { name: 'Used', color: PAID, points: r.history.map((x) => ({ x: x.date, y: x.value_used })) }])),
-          section('In your collection', r.owned.length ? h('ul', { class: 'todo' }, r.owned.map((o) => h('li', {},
+          section('In your inventory', r.owned.length ? h('ul', { class: 'todo' }, r.owned.map((o) => h('li', {},
             h('span', {}, h('span', { class: 'qty' }, `${o.qty}x `), o.condition === 'new' ? 'new' : 'used', o.damaged ? ', damaged' : '', o.color_name ? `, ${o.color_name}` : ''), h('span', { class: 'muted' }, o.location || 'Unsorted'))))
             : h('p', { class: 'muted' }, 'You don’t own this yet.')))));
     } catch (e) { out.replaceChildren(h('p', { style: { color: 'var(--red)' } }, e.message)); }
   }
   if (q.value) run();
 };
-
-// ---------------------------------------------------------------- build check
-views.build = async (root, params) => {
-  root.append(viewHead('Build check', 'See how much of a set you could build from your loose parts, and which drawers to pull from. Needs Rebrickable.'));
-  const q = h('input', { type: 'text', 'aria-label': 'Set number', placeholder: 'Set number, like 31120', value: params.get('no') || '', style: { maxWidth: '320px' }, onkeydown: (e) => { if (e.key === 'Enter') run(); } });
-  const out = h('div', { style: { marginTop: '28px' } });
-  root.append(h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, q, h('button', { class: 'btn primary', onclick: run }, 'Check'),
-    h('button', { class: 'btn', onclick: partout, title: 'Adds every part from this set to your inventory and files each one' }, 'Part it out')), out);
-  async function partout() {
-    const no = q.value.trim(); if (!no) return;
-    if (!confirm(`Add every part from set ${no} to your inventory as loose parts? Each one is filed in a drawer.`)) return;
-    try { const r = await api(`/sets/${encodeURIComponent(no)}/partout`, { method: 'POST', body: { condition: 'used' } }); toast(`Added ${plural(r.lots, 'lot')}, ${r.placed} filed in drawers.`); } catch (e) { fail(e); }
-  }
-  async function run() {
-    const no = q.value.trim(); if (!no) return;
-    out.replaceChildren(spinner('Checking your parts'));
-    try {
-      const r = await api(`/sets/${encodeURIComponent(no)}/buildcheck`);
-      const lines = [...r.lines].sort((a, b) => b.missing - a.missing);
-      out.replaceChildren(
-        h('p', { class: 'lede' }, 'You have ', h('b', {}, `${r.percent}%`), ` of set ${r.set}: ${r.have} of ${r.need} pieces, ${r.missing} missing.`),
-        h('div', { class: 'bar', style: { margin: '-12px 0 28px', maxWidth: '520px' } }, h('i', { style: { width: r.percent + '%' } })),
-        h('table', { class: 'list' }, h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'Need'), h('th', { class: 'num' }, 'Have'), h('th', {}, 'Piece'), h('th', {}, 'Pull from'))),
-          h('tbody', {}, lines.map((l) => h('tr', {}, h('td', {}, img(l.image_url)), h('td', { class: 'num qty' }, `${l.need}x`), h('td', { class: 'num ' + (l.missing ? 'neg' : 'pos') }, l.have),
-            h('td', {}, h('div', { class: 'itemno' }, [l.color_name, l.name].filter(Boolean).join(' ')), h('div', { class: 'sub2' }, l.item_no)),
-            h('td', { class: 'small' }, l.where.join(', ') || (l.missing ? h('span', { class: 'chip dmg' }, `${l.missing} missing`) : '')))))));
-    } catch (e) { out.replaceChildren(h('p', { style: { color: 'var(--red)' } }, e.message)); }
-  }
-  if (q.value) run();
-};
-
-// ---------------------------------------------------------------- wishlist
-// ---------------------------------------------------------------- orders
-const PLATFORMS = ['BrickLink', 'BrickOwl', 'eBay', 'In person', 'Other'];
-const orderState = { direction: 'sale', open: true };
-let orderMeta = null;
-const statusChip = (o) => h('span', { class: 'chip status-' + o.status }, orderMeta?.status?.[o.status] || o.status);
 
 views.orders = async (root) => {
   orderMeta ||= await api('/orders/meta');
@@ -1537,29 +1500,6 @@ function storeSettingsSheet(done) {
   }).catch(fail);
 }
 
-views.wishlist = async (root) => {
-  root.append(viewHead('Wishlist', 'Sets you want and the price you’d pay. Anything at or under your price is marked.',
-    h('button', { class: 'btn', onclick: async (e) => { e.currentTarget.disabled = true; try { const r = await api('/wishlist/refresh', { method: 'POST' }); if (r.errors.length) toast(r.errors[0], true); go('wishlist'); } catch (er) { fail(er); } } }, 'Update prices')));
-  const v = { kind: 'set', item_no: '', target_price: '' };
-  root.append(h('div', { class: 'row', style: { flexWrap: 'nowrap', marginBottom: '28px' } },
-    h('select', { style: { width: 'auto' }, 'aria-label': 'Type', onchange: (e) => { v.kind = e.target.value; } }, h('option', { value: 'set' }, 'Set'), h('option', { value: 'minifig' }, 'Minifig'), h('option', { value: 'part' }, 'Part')),
-    h('input', { type: 'text', 'aria-label': 'Number', placeholder: 'Number', style: { maxWidth: '220px' }, oninput: (e) => { v.item_no = e.target.value.trim(); } }),
-    h('input', { type: 'number', 'aria-label': 'Your price', placeholder: 'Your price', step: '0.01', style: { maxWidth: '160px' }, oninput: (e) => { v.target_price = e.target.value; } }),
-    h('button', { class: 'btn primary', onclick: async () => { if (!v.item_no) return; try { await api('/wishlist', { method: 'POST', body: v }); go('wishlist'); } catch (e) { fail(e); } } }, 'Add to wishlist')));
-  const rows = await api('/wishlist');
-  root.append(rows.length ? h('table', { class: 'list' },
-    h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Item'), h('th', {}, 'Status'), h('th', { class: 'num' }, 'Store price'), h('th', { class: 'num' }, 'Market'), h('th', { class: 'num' }, 'Your price'), h('th', {}, ''))),
-    h('tbody', {}, rows.map((w) => {
-      const deal = w.target_price && w.current_price && w.current_price <= w.target_price;
-      return h('tr', {}, h('td', {}, img(w.image_url)), h('td', {}, h('a', { class: 'itemno', href: `#/lookup?kind=${w.kind}&no=${encodeURIComponent(w.item_no)}` }, w.name || w.item_no), h('div', { class: 'sub2' }, w.item_no)),
-        h('td', {}, deal ? h('span', { class: 'chip ok' }, 'At your price') : null, ' ', w.retiring ? h('span', { class: 'chip' + (/retired/i.test(w.retiring) ? ' warn' : '') }, w.retiring) : null),
-        h('td', { class: 'num' }, money(w.retail_price)), h('td', { class: 'num' }, money(w.current_price)), h('td', { class: 'num' }, money(w.target_price)),
-        h('td', {}, h('button', { class: 'btn sm ghost', onclick: async () => { await api('/wishlist/' + w.id, { method: 'DELETE' }); go('wishlist'); } }, 'Remove')));
-    }))) : h('div', { class: 'empty' }, h('p', {}, 'Your wishlist is empty. Add a set number above.')));
-};
-
-// ---------------------------------------------------------------- Claude
-const chatState = { id: null, log: [] };
 views.claude = async (root) => {
   root.append(viewHead('Ask Claude', 'Claude can look through your inventory and storage, check values, mark damage and move pieces.',
     chatState.log.length ? h('button', { class: 'btn', onclick: async () => { if (chatState.id) await api('/chat/' + chatState.id, { method: 'DELETE' }); chatState.id = null; chatState.log = []; go('claude'); } }, 'New conversation') : null));
@@ -1654,16 +1594,10 @@ views.settings = async (root) => {
           h('div', { class: 'grid2', style: { gap: '12px' } },
             fld('Model', h('input', { type: 'text', value: s.claude_model, oninput: (e) => { v.claude_model = e.target.value.trim(); } })),
             fld('Effort', h('select', { onchange: (e) => { v.claude_effort = e.target.value; } }, [['low', 'Low, fastest'], ['medium', 'Medium'], ['high', 'High, most careful']].map(([x, l]) => h('option', { value: x, selected: s.claude_effort === x }, l))))))),
-      section('Brickognize', actions(test('brickognize')), note('Identifies pieces from photos. Free, no key needed.')),
-      section('Rebrickable', actions(test('rebrickable')),
-        h('div', { class: 'col' }, note('Part names and categories, set part lists, part-outs and build checks. Free. ', link('https://rebrickable.com/api/', 'Get a key')),
-          key('rebrickable_key', 'API key')))),
+      section('Brickognize', actions(test('brickognize')), note('Identifies pieces from photos. Free, no key needed.'))),
     h('div', {},
-      section('BrickEconomy', actions(test('brickeconomy')),
-        h('div', { class: 'col' }, note('Set and minifig prices, growth, retirement dates and forecasts. Needs BrickEconomy Premium.'),
-          key('brickeconomy_key', 'API key'))),
       section('BrickLink', actions(test('bricklink')),
-        h('div', { class: 'col' }, note('Recent sale prices for parts, sets and minifigs. ', link('https://www.bricklink.com/v2/api/register_consumer.page', 'Register'), ', then create an access token for IP address 0.0.0.0.'),
+        h('div', { class: 'col' }, note('Your store, orders, set contents and recent sale prices. ', link('https://www.bricklink.com/v2/api/register_consumer.page', 'Register'), ', then create an access token for IP address 0.0.0.0.'),
           h('div', { class: 'grid2', style: { gap: '12px' } }, key('bricklink_consumer_key', 'Consumer key'), key('bricklink_consumer_secret', 'Consumer secret')),
           h('div', { class: 'grid2', style: { gap: '12px' } }, key('bricklink_token', 'Token'), key('bricklink_token_secret', 'Token secret')))),
       section('Shipping',
@@ -1697,8 +1631,6 @@ views.settings = async (root) => {
 // ================================================================ router
 async function loadMeta() {
   meta = await api('/meta');
-  const on = [['anthropic', 'Claude'], ['rebrickable', 'Rebrickable'], ['brickeconomy', 'BrickEconomy'], ['bricklink', 'BrickLink']].filter(([k]) => meta.keys[k]).map(([, l]) => l);
-  $('#keystatus').replaceChildren(on.length ? h('span', {}, 'Connected to ', h('b', {}, on.join(', '))) : h('a', { href: '#/settings' }, 'Connect price and catalog services'));
 }
 
 function go(view, query = '') {

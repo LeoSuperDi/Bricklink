@@ -329,6 +329,7 @@ export function createApp() {
     const r = addAndPlace({ kind: l.kind, item_no: l.item_no, name: l.name, color_id: l.color_id, color_name: l.color_name, condition: l.condition, qty: l.qty, purchase_price: l.unit_price, image_url: l.image_url, source: 'order' });
     return { location: getItem(r.id)?.location || null, reason: r.suggestion?.reason || null };
   };
+  app.get('/api/sales', (req, res) => res.json(orders.salesByDay(Math.min(90, Number(req.query.days) || 30))));
   app.get('/api/orders', (req, res) => res.json(orders.listOrders({ direction: req.query.direction, status: req.query.status })));
   // ---------- your BrickLink store ----------
   const storeAdd = (b) => { const r = addAndPlace(b); return { item: getItem(r.id) }; };
@@ -587,7 +588,7 @@ export function createApp() {
 
   // ---------- sets: part-out & build check ----------
   app.post('/api/sets/:no/partout', ah(async (req, res) => {
-    const parts = await api.rebrickableSetParts(req.params.no);
+    const parts = await api.setParts(req.params.no);
     const setNo = api.withSetSuffix(req.params.no);
     const condition = req.body?.condition || 'used';
     let placed = 0;
@@ -606,7 +607,7 @@ export function createApp() {
   }));
 
   app.get('/api/sets/:no/buildcheck', ah(async (req, res) => {
-    const parts = await api.rebrickableSetParts(req.params.no);
+    const parts = await api.setParts(req.params.no);
     const lines = parts.map((p) => {
       const have = db.get(`SELECT COALESCE(SUM(qty),0) n FROM items WHERE kind='part' AND lower(item_no)=lower(?)
         AND COALESCE(color_id,-1)=COALESCE(?,-1) AND damaged=0`, p.item_no, p.color_id ?? null).n;

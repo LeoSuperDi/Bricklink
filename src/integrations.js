@@ -5,7 +5,7 @@
 //  - BrickLink: price guide (OAuth 1.0a), catalog items
 import crypto from 'node:crypto';
 import { getSetting, setSetting } from './db.js';
-import { inferCategory } from './catalog.js';
+import { inferCategory, colorById } from './catalog.js';
 
 const UA = 'BrickVault/1.0 (desktop collection manager)';
 
@@ -296,6 +296,29 @@ export async function bricklinkGuide(kind, itemNo, colorId, cond, guide = 'sold'
 // ---------- BrickLink store inventory ----------
 export const bricklinkItemType = blType;
 export const bricklinkItemNo = blNo;
+/** A set's contents from BrickLink (parts and minifigs, without extras or alternates). */
+export async function bricklinkSetParts(setNo) {
+  const groups = await bl(`/items/SET/${encodeURIComponent(withSetSuffix(setNo))}/subsets?break_minifigs=false`);
+  const kinds = { PART: 'part', MINIFIG: 'minifig' };
+  const out = [];
+  for (const g of groups || []) for (const e of g.entries || []) {
+    const kind = kinds[e.item?.type];
+    if (!kind || e.is_alternate || e.is_counterpart) continue;
+    const color = e.color_id ? colorById(e.color_id) : null;
+    out.push({ kind, item_no: e.item.no, name: e.item.name, qty: e.quantity, color_id: kind === 'part' ? (e.color_id ?? null) : null,
+      color_name: kind === 'part' ? (color?.name ?? null) : null, image_url: bricklinkImage(kind, e.item.no, kind === 'part' ? e.color_id : null),
+      category: kind === 'part' ? inferCategory(e.item.name) : null });
+  }
+  return out;
+}
+
+/** Set contents from whichever source is connected: BrickLink first, Rebrickable if that's what you have. */
+export async function setParts(setNo) {
+  if (['bricklink_consumer_key', 'bricklink_consumer_secret', 'bricklink_token', 'bricklink_token_secret'].every((k) => getSetting(k))) return bricklinkSetParts(setNo);
+  if (getSetting('rebrickable_key')) return rebrickableSetParts(setNo);
+  throw new Error('Connect BrickLink in Settings to see what is in a set.');
+}
+
 export async function bricklinkInventories() { return bl('/inventories'); }
 export async function bricklinkCreateInventory(lot) { return blSend('POST', '/inventories', lot); }
 export async function bricklinkUpdateInventory(id, changes) { return blSend('PUT', `/inventories/${id}`, changes); }

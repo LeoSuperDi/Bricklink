@@ -371,3 +371,22 @@ export async function packingSlipPdf(out, id) {
   doc.end();
 }
 
+
+/** Sales per day for the seller dashboard (sale orders, not cancelled), oldest first. */
+export function salesByDay(days = 30) {
+  const rows = db.all(`SELECT date(COALESCE(o.ordered_at, o.created_at)) d, COUNT(*) orders,
+      SUM(COALESCE(o.total, (SELECT SUM(qty * COALESCE(unit_price,0)) FROM order_items l WHERE l.order_id = o.id), 0)) sales,
+      SUM((SELECT COALESCE(SUM(qty),0) FROM order_items l WHERE l.order_id = o.id)) items
+    FROM orders o WHERE o.direction = 'sale' AND o.status != 'cancelled'
+      AND date(COALESCE(o.ordered_at, o.created_at)) >= date('now', ?)
+    GROUP BY d`, `-${days - 1} days`);
+  const by = Object.fromEntries(rows.map((r) => [r.d, r]));
+  const out = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 864e5).toISOString().slice(0, 10);
+    const r = by[d];
+    out.push({ date: d, sales: Math.round((r?.sales || 0) * 100) / 100, orders: r?.orders || 0, items: r?.items || 0 });
+  }
+  const open = db.get("SELECT COUNT(*) n FROM orders WHERE direction = 'sale' AND status IN ('pending','paid','packed')").n;
+  return { days: out, to_ship: open };
+}

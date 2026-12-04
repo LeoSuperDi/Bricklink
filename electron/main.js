@@ -1,6 +1,7 @@
 // BrickVault desktop shell: runs the local server inside the app and shows it in a native window.
 import { app, BrowserWindow, Menu, shell, safeStorage, session, dialog } from 'electron';
 import { startServer } from '../src/server.js';
+import { checkForUpdates, startUpdateChecks } from './updater.js';
 
 let mainWindow = null;
 let backend = null;
@@ -37,7 +38,19 @@ function createWindow() {
 function buildMenu() {
   const isMac = process.platform === 'darwin';
   const template = [
-    ...(isMac ? [{ role: 'appMenu' }] : []),
+    ...(isMac ? [{
+      label: app.name,
+      submenu: [
+        { role: 'about' },
+        { label: 'Check for Updates…', click: () => checkForUpdates({ manual: true }) },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    }] : []),
     {
       label: 'File',
       submenu: [
@@ -83,6 +96,7 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionCheckHandler((wc, permission) => ['media', 'clipboard-sanitized-write'].includes(permission));
   buildMenu();
   createWindow();
+  startUpdateChecks();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 

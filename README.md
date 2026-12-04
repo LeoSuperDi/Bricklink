@@ -3,7 +3,9 @@
 A Mac app for your LEGO collection. It combines:
 
 - **Scanning like Brickognize.** Drop a photo, paste one, or hold a piece up to your MacBook's webcam to identify parts, sets and minifigs.
-- **Values like BrickEconomy.** Track what you paid and what things are worth now (new and used), see how much you've gained or lost, check growth, retirement dates and forecasts, and keep a wishlist with target prices.
+- **Seller dashboard.** Sales for today, yesterday and the last 7 days, a 30-day sales chart, weekly sales bars, what needs attention, and your store limits (BrickLink API calls, listings sent, storage space).
+- **Price check.** What any set, minifig or part sells for on BrickLink, and part out a set into your inventory (uses BrickLink's set contents, no other keys needed).
+- **Updates itself.** Each build is posted as a GitHub Release; the app checks for a newer one on launch and every 6 hours (or BrickVault → Check for Updates…), downloads it and restarts. Keep the app in Applications.
 - **An organizer that tells you where things go.** Each time you add something, BrickVault shows you which cabinet and drawer to put it in, based on the sorting style you picked.
 - **The parts catalog built in.** Every part, minifig and set (65,000+ parts, 17,000+ minifigs, 28,000+ sets) and LEGO element ids, so typing a number or a name finds it with no key and no internet.
 - **Claude.** Ask questions about your collection, like "where are my red 1×2 plates?". Claude can tag damage and move items for you, and it can check a photo for damage and color.
@@ -48,8 +50,6 @@ npm run dist:mac     # or build BrickVault.dmg into ./dist
 |---|---|---|
 | **Brickognize** | Identifying parts, sets and minifigs from photos | Free, no key needed |
 | **Anthropic (Claude)** | Ask Claude, and photo checks for damage and color | Pay as you go: [console.anthropic.com](https://console.anthropic.com/) |
-| **Rebrickable** | Part categories, set part lists, parting out a set, build checks | Free: [rebrickable.com/api](https://rebrickable.com/api/) |
-| **BrickEconomy** | Set and minifig values, growth, retirement dates, forecasts | Needs BrickEconomy Premium |
 | **BrickLink** | Price guide for parts, sets and minifigs | Free: [register a consumer](https://www.bricklink.com/v2/api/register_consumer.page), then create an access token for IP `0.0.0.0` |
 
 Every key is optional. Without any keys, scanning, storage and organizing still work.

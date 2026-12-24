@@ -153,10 +153,12 @@ export const SPLITS = {
 export const customPlan = () => getSetting('custom_plan', null);
 const emptyMatch = (m) => !m || !Object.values(m).some((v) => v !== '' && v != null);
 export function customKey(i, plan = customPlan()) {
-  for (const g of plan?.groups || []) {
+  for (const g of Array.isArray(plan?.groups) ? plan.groups : []) {
+    if (!g || typeof g !== 'object') continue;
     if (!emptyMatch(g.match) && !ruleMatches(g.match, i, '')) continue;
+    const name = g.name || 'Other pieces';
     const sub = (SPLITS[g.split] || SPLITS.none)(i);
-    return sub ? `${g.name}, ${sub}` : g.name;
+    return sub ? `${name}, ${sub}` : name;
   }
   return partCategory(i);
 }
@@ -180,6 +182,8 @@ export function inventoryProfile() {
     return [...m.entries()].sort((a, b) => b[1].pieces - a[1].pieces).slice(0, top).map(([name, e]) => ({ name, ...e }));
   };
   const leaves = leafUnits();
+  const byId = unitMap();
+  const rootId = (u) => (ancestors(u, byId).at(-1) || u).id;
   const caps = leaves.filter((u) => u.capacity).map((u) => u.capacity).sort((a, b) => a - b);
   return {
     loose_pieces: parts.reduce((n, i) => n + (i.qty || 1), 0), lots: parts.length,
@@ -193,7 +197,7 @@ export function inventoryProfile() {
     storage: {
       drawers_for_parts: leaves.filter((u) => !u.is_damaged_bin && u.accepts !== 'sets' && u.accepts !== 'minifigs').length,
       typical_drawer_capacity: caps.length ? caps[Math.floor(caps.length / 2)] : null,
-      cabinets: db.all('SELECT id, name, type FROM storage_units WHERE parent_id IS NULL').map((u) => ({ name: u.name, type: u.type, slots: leaves.filter((l) => unitPath(l.id).startsWith(u.name)).length })),
+      cabinets: db.all('SELECT id, name, type FROM storage_units WHERE parent_id IS NULL').map((u) => ({ name: u.name, type: u.type, slots: leaves.filter((l) => rootId(l) === u.id).length })),
     },
   };
 }
@@ -239,7 +243,7 @@ function ruleMatches(rule, item, key) {
     category: (v) => (partCategory(item)).toLowerCase() === v.toLowerCase(),
     color: (v) => (item.color_name || '').toLowerCase() === v.toLowerCase(),
     color_family: (v) => colorFamily(item.color_name).toLowerCase() === v.toLowerCase(),
-    item_no: (v) => item.item_no.toLowerCase() === v.toLowerCase(),
+    item_no: (v) => String(item.item_no || '').toLowerCase() === v.toLowerCase(),
     theme: (v) => (item.theme || '').toLowerCase() === v.toLowerCase(),
     kind: (v) => item.kind === v,
     from_set: (v) => (item.from_set || '').toLowerCase() === v.toLowerCase(),
@@ -328,10 +332,12 @@ function zoneScore(u, byId, item) {
 
 // Units this item may go in, most specific cabinet first, each with the key it would use there.
 function placementUnits(item, fallback, leaves = leafUnits(), byId = unitMap()) {
+  const keys = new Map(); // one slot key per style, not per drawer
+  const keyFor = (strategy) => { if (!keys.has(strategy)) keys.set(strategy, slotKey(item, strategy)); return keys.get(strategy); };
   return leaves.filter((u) => kindFits(u, item))
     .map((u) => {
       const strategy = unitStrategy(u, byId, fallback);
-      return { ...u, _zone: zoneScore(u, byId, item), _strategy: strategy, _key: slotKey(item, strategy) };
+      return { ...u, _zone: zoneScore(u, byId, item), _strategy: strategy, _key: keyFor(strategy) };
     })
     .filter((u) => u._zone >= 0)
     .sort((a, b) => b._zone - a._zone);
@@ -343,6 +349,7 @@ const tiers = (units) => [...new Set(units.map((u) => u._zone))].map((z) => unit
  * @returns {{unit, path, key, reason, action: 'existing'|'merge'|'rule'|'claimed'|'claim_new'|'mixed'|'damaged'|'none', alternatives}}
  */
 export function suggestLocation(item, { strategy = activeStrategy(), excludeItemId = null } = {}) {
+  if (!item.kind) item = { ...item, kind: 'part' }; // the items table's default
   const qty = Number(item.qty) || 1;
   const all = placementUnits(item, strategy);
   // Damaged pieces only ever go to the damaged area, and nothing else goes there.
@@ -478,6 +485,10 @@ export function takeOut(fromId, key, toId = null) {
   if (!bin) throw Object.assign(new Error('That is not a mixed bin.'), { status: 400 });
   const g = bin.groups.find((x) => x.key === key);
   if (!g) throw Object.assign(new Error(`There are no ${key} in ${bin.path}.`), { status: 400 });
+  if (toId) {
+    const unit = leafUnits().find((u) => u.id === Number(toId));
+    if (!unit || unit.id === bin.unit_id) throw Object.assign(new Error('Pick a different drawer to take them out into.'), { status: 400 });
+  }
   const to = toId ? { id: Number(toId) } : g.to || (() => {
     const leaves = leafUnits().filter((u) => u.id !== bin.unit_id && !hasRule(u) && !u.slot_key && !!u.is_damaged_bin === bin.damaged && unitLoad(u.id).lots === 0);
     return leaves[0] || null;

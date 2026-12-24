@@ -1,4 +1,4 @@
-// Pictures: a local cache for catalog images (BrickLink, Rebrickable) so they load fast and keep
+// Pictures: a local cache for catalog images (BrickLink, and Rebrickable for the built-in catalog) so they load fast and keep
 // working offline, and your own photos of each piece.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -66,7 +66,8 @@ const PHOTO_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp
 
 export function savePhoto(itemId, buffer, mimetype) {
   const ext = PHOTO_EXT[mimetype] || 'jpg';
-  const name = `${itemId}-${Date.now()}.${ext}`;
+  // The id comes from the URL: keep only its number so the file name stays inside the photos folder.
+  const name = `${parseInt(itemId, 10) || 0}-${Date.now()}.${ext}`;
   removePhoto(itemId);
   fs.writeFileSync(path.join(dir('photos'), name), buffer);
   db.run("UPDATE items SET photo = ?, updated_at = datetime('now') WHERE id = ?", name, itemId);
@@ -82,6 +83,6 @@ export function photoFile(itemId) {
 
 export function removePhoto(itemId) {
   const f = photoFile(itemId);
-  if (f) fs.unlinkSync(f);
+  if (f) fs.rmSync(f, { force: true });
   db.run('UPDATE items SET photo = NULL WHERE id = ?', itemId);
 }

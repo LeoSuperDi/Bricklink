@@ -38,7 +38,9 @@ function toast(msg, err = false) {
   $('#toasts').append(t);
   setTimeout(() => t.remove(), err ? 7000 : 3500);
 }
-const fail = (e) => toast(e.message || String(e), true);
+const fail = (e) => toast(e?.message || String(e), true);
+// Any request that fails without its own handler still tells you, instead of failing silently.
+window.addEventListener('unhandledrejection', (e) => { e.preventDefault(); fail(e.reason); });
 
 let meta = { colors: [], strategies: [], currency: 'USD', keys: {} };
 let storageCache = [];
@@ -50,7 +52,6 @@ const money = (v, digits) => {
   const d = digits ?? (Math.abs(n) < 1 && n !== 0 ? 3 : 2);
   return new Intl.NumberFormat(undefined, { style: 'currency', currency: meta.currency || 'USD', minimumFractionDigits: Math.min(d, 2), maximumFractionDigits: d }).format(n);
 };
-const pct = (v) => (v == null || !Number.isFinite(Number(v)) ? '–' : `${v >= 0 ? '+' : ''}${Number(v).toFixed(1)}%`);
 const colorHex = (id) => meta.colors.find((c) => c.id === Number(id))?.hex;
 const swatch = (item) => (item.color_name ? h('span', { class: 'swatch', style: { background: '#' + (colorHex(item.color_id) || 'ccc') }, title: item.color_name }) : null);
 const kindLabel = { part: 'Part', set: 'Set', minifig: 'Minifig', other: 'Other' };
@@ -66,9 +67,69 @@ function spinner(text) { return h('div', { class: 'row muted' }, h('span', { cla
 const imgSrc = (src) => (/^https?:\/\//.test(src || '') ? '/api/img?u=' + encodeURIComponent(src) : src || '');
 const itemPic = (r) => (r?.photo ? `/api/items/${r.id}/photo?v=${encodeURIComponent(r.photo)}` : r?.image_url);
 const condText = (c) => (meta.conditions || {})[c || 'used'] || 'Used';
+// Catalog photos come on a solid white background. Cut it away from the edges in, trim what's left,
+// and the piece sits on whatever is behind it instead of in a white box.
+const cutouts = new Map(); // picture address -> ready-to-show address
+const NO_PICTURE = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 36"><path fill="#a0a5a9" d="M8 6h10v5h12V6h10v5h4v20H4V11h4z"/></svg>');
+async function cutout(src) {
+  const pic = new Image();
+  pic.src = src;
+  await pic.decode();
+  const k = Math.min(1, 420 / Math.max(pic.naturalWidth, pic.naturalHeight));
+  const w = Math.max(1, Math.round(pic.naturalWidth * k)); const ht = Math.max(1, Math.round(pic.naturalHeight * k));
+  const c = h('canvas', { width: w, height: ht });
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(pic, 0, 0, w, ht);
+  const data = g.getImageData(0, 0, w, ht); const d = data.data;
+  const low = (i) => Math.min(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]);
+  const clear = (i) => d[i * 4 + 3] < 8 || low(i) >= 249;
+  const gone = new Uint8Array(w * ht); const todo = [];
+  const visit = (i) => { if (!gone[i] && clear(i)) { gone[i] = 1; todo.push(i); } };
+  for (let x = 0; x < w; x++) { visit(x); visit((ht - 1) * w + x); }
+  for (let y = 0; y < ht; y++) { visit(y * w); visit(y * w + w - 1); }
+  if (!todo.length) return src; // a photo with its own backdrop: leave it as it is
+  while (todo.length) {
+    const i = todo.pop(); const x = i % w;
+    if (x) visit(i - 1);
+    if (x < w - 1) visit(i + 1);
+    if (i >= w) visit(i - w);
+    if (i < w * (ht - 1)) visit(i + w);
+  }
+  let x0 = w, y0 = ht, x1 = -1, y1 = -1;
+  for (let i = 0; i < gone.length; i++) {
+    const x = i % w; const y = (i - x) / w;
+    if (gone[i]) { d[i * 4 + 3] = 0; continue; }
+    // Soften the last bit of white along the edge.
+    const edge = (x && gone[i - 1]) || (x < w - 1 && gone[i + 1]) || (y && gone[i - w]) || (y < ht - 1 && gone[i + w]);
+    if (edge && low(i) > 215) d[i * 4 + 3] = Math.round(d[i * 4 + 3] * Math.max(0.12, (255 - low(i)) / 40));
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  if (x1 < 0) return src;
+  g.putImageData(data, 0, 0);
+  const out = h('canvas', { width: x1 - x0 + 1, height: y1 - y0 + 1 });
+  out.getContext('2d').drawImage(c, -x0, -y0);
+  const blob = await new Promise((done) => { out.toBlob(done); });
+  return blob ? URL.createObjectURL(blob) : src;
+}
+async function showPicture(i, src) {
+  if (!cutouts.has(src)) cutouts.set(src, cutout(src).catch(() => null).then((url) => { cutouts.set(src, url); return url; }));
+  const url = await cutouts.get(src);
+  i.src = url || NO_PICTURE;
+  i.classList.toggle('none', !url);
+  i.classList.remove('wait');
+}
+// Pictures load as they come near the screen.
+const nearScreen = new IntersectionObserver((seen) => {
+  for (const e of seen) if (e.isIntersecting) { nearScreen.unobserve(e.target); showPicture(e.target, e.target.dataset.src); }
+}, { rootMargin: '400px' });
 function img(src, cls = 'thumb') {
-  const i = h('img', { class: cls, src: imgSrc(src), alt: '', loading: 'lazy' });
-  i.onerror = () => { i.style.visibility = 'hidden'; };
+  const url = imgSrc(src);
+  const i = h('img', { class: cls, alt: '' });
+  if (!url) { i.src = NO_PICTURE; i.classList.add('none'); return i; }
+  if (/^\/api\/items\//.test(url)) { i.src = url; i.classList.add('photo'); return i; } // your own photo, as you took it
+  const ready = cutouts.get(url);
+  if (typeof ready === 'string') { i.src = ready; return i; }
+  i.classList.add('wait'); i.dataset.src = url; nearScreen.observe(i);
   return i;
 }
 
@@ -81,7 +142,7 @@ function lineChart(series, { height = 220 } = {}) {
   const all = series.flatMap((s) => s.points).filter((p) => p.y != null);
   const wrap = h('div', { class: 'chart' });
   if (new Set(all.map((p) => p.x)).size < 2) {
-    wrap.append(h('p', { class: 'muted small' }, 'A line appears here once values have been checked on two different days. Update values on the Collection value page checks them.'));
+    wrap.append(h('p', { class: 'muted small' }, 'A line appears here once there are values from two different days.'));
     return wrap;
   }
   const xs = all.map((p) => new Date(p.x).getTime());
@@ -122,13 +183,35 @@ const actions = (...btns) => { const d = h('div', { class: 'row' }, btns); d.dat
 const fld = (label, el) => h('label', { class: 'field' }, label, el);
 
 // ---------------------------------------------------------------- side sheet
+let sheetWait = 0;
+let sheetItem = null; // the piece whose sheet was asked for last
 function openSheet(content) {
-  $('#sheet').replaceChildren(h('button', { class: 'btn ghost sm close', onclick: closeSheet }, 'Close'), content);
-  document.body.classList.add('sheet-open');
+  clearTimeout(sheetWait);
+  const show = () => {
+    $('#sheet').replaceChildren(h('button', { class: 'btn ghost sm close', onclick: closeSheet }, 'Close'), content);
+    $('#sheet').scrollTop = 0;
+    document.body.classList.add('sheet-open');
+  };
+  // Most sheets are ready in a blink: only show "Loading" when one really takes a moment.
+  if (content.querySelector?.(':scope > .spinner')) sheetWait = setTimeout(show, 200); else show();
 }
-function closeSheet() { document.body.classList.remove('sheet-open'); }
+function closeSheet() { clearTimeout(sheetWait); sheetItem = null; document.body.classList.remove('sheet-open'); $('tr.sel')?.classList.remove('sel'); }
+// A sheet that couldn't load closes instead of spinning forever; the error still shows.
+const sheetFailed = (e) => { closeSheet(); throw e; };
 $('#sheet-backdrop').addEventListener('click', closeSheet);
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+
+// A long list draws the rows you can see and adds more as you scroll, so thousands of lots stay quick.
+function rowsInto(body, rows, make) {
+  let at = 0;
+  const add = (n) => {
+    body.append(...rows.slice(at, at + n).map(make));
+    at += n;
+    if (at < rows.length) more.observe(body.lastElementChild);
+  };
+  const more = new IntersectionObserver((seen) => { if (seen.some((e) => e.isIntersecting)) { more.disconnect(); add(80); } }, { root: $('#main'), rootMargin: '900px' });
+  add(Math.max(80, Math.ceil((scrolls[currentView] || 0) / 50) + 40)); // enough to come back to where you were
+  return body;
+}
 
 // ---------------------------------------------------------------- cabinet diagram
 // Draws the cabinet the target lives in, with the destination drawer pulled out.
@@ -255,7 +338,7 @@ function itemForm(item, { onChange, showStorage = false, storage = [] } = {}) {
     } }, kindLabel[k])));
 
   return h('div', { class: 'col' },
-    st.image_url ? h('div', { class: 'row', style: { flexWrap: 'nowrap', justifyContent: 'space-between' } }, kindSeg, img(st.image_url, 'thumb lg')) : kindSeg,
+    st.image_url && !showStorage ? h('div', { class: 'row', style: { flexWrap: 'nowrap', justifyContent: 'space-between' } }, kindSeg, img(st.image_url, 'thumb lg')) : kindSeg,
     h('div', { class: 'grid3', style: { gridTemplateColumns: '1fr 2fr' } }, fld('Number', input('item_no', 'text', { placeholder: '3001, 10305, sw0002' })), fld('Name', input('name'))),
     partOnly,
     h('div', { class: 'grid3' },
@@ -282,61 +365,56 @@ views.dashboard = async (root) => {
   const [sales, st, storage, activity] = await Promise.all([api('/sales?days=30'), api('/store').catch(() => null), loadStorage(), api('/activity')]);
   const days = sales.days;
   const sum = (list) => ({ sales: list.reduce((n, d) => n + d.sales, 0), orders: list.reduce((n, d) => n + d.orders, 0), items: list.reduce((n, d) => n + d.items, 0) });
-  const today = sum(days.slice(-1)), yesterday = sum(days.slice(-2, -1)), week = sum(days.slice(-7));
   const sm = st?.summary;
-  root.append(viewHead('Dashboard', null, h('a', { class: 'btn', href: '#/orders' }, 'Orders'), h('a', { class: 'btn primary', href: '#/scan' }, 'Scan a piece')));
-  root.append(h('p', { class: 'hello' }, meta.keys.bricklink ? 'Sales from your BrickLink store and the orders you add here.' : 'Connect BrickLink in Settings to bring in your store’s orders automatically.'));
+  root.append(viewHead('Dashboard', null, h('a', { class: 'btn primary', href: '#/scan' }, 'Scan a piece')));
 
-  const cal = '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>';
-  const icon = (d) => { const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); el.setAttribute('viewBox', '0 0 24 24'); el.innerHTML = d; return el; };
-  const period = (title, x, d) => h('div', { class: 'period' }, h('h2', {}, title, icon(d)),
-    h('dl', {}, h('dt', {}, 'Sales'), h('dd', {}, money(x.sales)), h('dt', {}, 'Orders'), h('dd', {}, num(x.orders)), h('dt', {}, 'Items sold'), h('dd', {}, num(x.items))));
-  root.append(h('div', { class: 'periods' },
-    period('Today', today, '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M5 19l1.4-1.4M17.6 6.4L19 5"/>'),
-    period('Yesterday', yesterday, cal),
-    period('Last 7 days', week, cal + '<path d="M8 14h2M12 14h2M16 14h0M8 17h2"/>')));
-
-  // Weekly bars: one per day, filled to that day's share of the best day.
-  const last7 = days.slice(-7); const top = Math.max(...last7.map((d) => d.sales), 0);
-  const week7 = h('div', { class: 'week' }, last7.map((d) => h('div', { class: 'wk', title: `${new Date(d.date + 'T12:00').toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}: ${money(d.sales)}, ${plural(d.orders, 'order')}` },
-    h('div', { class: 'track' }, h('div', { class: 'fill', style: { height: top ? `${Math.max(4, (d.sales / top) * 100)}%` : '0' } })),
-    h('div', { class: 'day' }, new Date(d.date + 'T12:00').toLocaleDateString(undefined, { weekday: 'short' })))));
-  root.append(h('div', { class: 'dash' },
-    section('Sales, last 30 days', lineChart([
-      { name: 'Sales', color: VALUE, points: days.map((d) => ({ x: d.date, y: d.sales })) }])),
-    section('Weekly sales', week7)));
-
-  // Store limits: rings for the things that run out.
-  const ring = (value, max, label, sub) => {
-    const p = max ? Math.min(1, value / max) : 0; const r = 46, c = 2 * Math.PI * r;
-    const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); el.setAttribute('viewBox', '0 0 112 112');
-    el.innerHTML = `<circle cx="56" cy="56" r="${r}" fill="none" stroke="#e8eef8" stroke-width="10"/>
-      ${p > 0 ? '' : '<!--'}<circle cx="56" cy="56" r="${r}" fill="none" stroke="${p >= 0.85 ? '#dc2626' : '#2563eb'}" stroke-width="10" stroke-linecap="round" stroke-dasharray="${c * p} ${c}" transform="rotate(-90 56 56)"/>${p > 0 ? '' : '-->'}
-      <text x="56" y="62" text-anchor="middle" font-size="22" font-weight="700" fill="#1e2a4a">${Math.round(p * 100)}%</text>`;
-    return h('div', { class: 'ring' }, el, h('b', {}, label), h('span', {}, sub));
-  };
-  const leaves = storage.filter((u) => !u.children && u.capacity);
-  const cap = leaves.reduce((n, u) => n + u.capacity, 0), used = leaves.reduce((n, u) => n + Math.min(u.pieces, u.capacity), 0);
-  const budget = sm ? sm.calls_today + sm.calls_left : 0;
-  const rings = [
-    sm && budget ? ring(sm.calls_today, budget, 'BrickLink calls today', `${num(sm.calls_today)} of ${num(budget)}`) : null,
-    sm && sm.listed ? ring(sm.on_bricklink, sm.listed, 'Listings on BrickLink', `${num(sm.on_bricklink)} of ${num(sm.listed)}`) : null,
-    cap ? ring(used, cap, 'Storage space used', `${num(used)} of ${num(cap)} pieces`) : null].filter(Boolean);
+  const line = (label, x) => h('tr', {}, h('th', { scope: 'row' }, label), h('td', {}, money(x.sales, 2)), h('td', {}, num(x.orders)), h('td', {}, num(x.items)));
+  const sums = h('table', { class: 'sums' }, h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Sales'), h('th', {}, 'Orders'), h('th', {}, 'Pieces'))),
+    h('tbody', {}, line('Today', sum(days.slice(-1))), line('Yesterday', sum(days.slice(-2, -1))), line('Last 7 days', sum(days.slice(-7))), line('Last 30 days', sum(days))));
 
   const todo = [];
-  if (sales.to_ship) todo.push([`${plural(sales.to_ship, 'order')} to pack and ship`, h('a', { class: 'btn sm', href: '#/orders' }, 'Open')]);
-  if (sm?.changes) todo.push([`${plural(sm.changes, 'listing change')} waiting to send to BrickLink`, h('a', { class: 'btn sm', href: '#/store' }, 'Review')]);
-  if (sm?.alerts) todo.push([`${plural(sm.alerts, 'minifig')} jumped in price`, h('a', { class: 'btn sm', href: '#/store' }, 'Check')]);
-  if (sm?.unlisted) todo.push([`${plural(sm.unlisted, 'item')} in stock but not listed`, h('a', { class: 'btn sm', href: '#/store' }, 'List')]);
-  for (const u of storage.filter((x) => !x.children && x.capacity && x.pieces / x.capacity >= 0.85)) todo.push([`${u.path} is ${Math.round((u.pieces / u.capacity) * 100)}% full`, h('a', { class: 'btn sm', href: `#/storage?hl=${u.id}` }, 'Show')]);
-  if (!meta.keys.bricklink) todo.push(['Connect BrickLink to sync your store, prices and orders', h('a', { class: 'btn sm', href: '#/settings' }, 'Settings')]);
-  if (!meta.keys.anthropic) todo.push(['Connect Claude to ask questions and check photos for damage', h('a', { class: 'btn sm', href: '#/settings' }, 'Settings')]);
+  const act = (text, href) => h('a', { class: 'btn sm', href }, text);
+  if (sales.to_ship) todo.push([`${plural(sales.to_ship, 'order')} to pack and ship`, act('Open orders', '#/orders')]);
+  if (sm?.alerts) todo.push([`${plural(sm.alerts, 'piece')} jumped in price`, act('Set prices', '#/store')]);
+  if (sm?.changes && !sm.synced_once && sm.keys) todo.push([`${plural(sm.changes, 'change')} to check before the first BrickLink sync`, act('Check them', '#/store')]);
+  if (sm?.unlisted) todo.push([`${plural(sm.unlisted, 'lot')} in stock but not for sale`, act('List them', '#/store')]);
+  for (const u of storage.filter((x) => !x.children && x.capacity && x.pieces / x.capacity >= 0.85)) todo.push([`${u.path} is ${Math.round((u.pieces / u.capacity) * 100)}% full`, act('Show drawer', `#/storage?hl=${u.id}`)]);
+  if (!meta.keys.bricklink) todo.push(['Connect BrickLink to sync your store, prices and orders', act('Connect', '#/settings')]);
+  if (!meta.keys.anthropic) todo.push(['Connect Claude to ask questions and check photos for damage', act('Connect', '#/settings')]);
+
+  // What runs out: today's BrickLink calls and drawer space.
+  const leaves = storage.filter((u) => !u.children && u.capacity);
+  const cap = leaves.reduce((n, u) => n + u.capacity, 0), used = leaves.reduce((n, u) => n + Math.min(u.pieces, u.capacity), 0);
+  const limit = (label, x, max, unit) => (max ? h('div', { class: 'limit' }, h('div', {}, label, h('span', {}, `${num(x)} of ${num(max)}${unit}`)),
+    h('div', { class: 'bar' + (x / max >= 0.85 ? ' full' : '') }, h('i', { style: { width: `${Math.min(100, (x / max) * 100)}%` } }))) : null);
+  const limits = [limit('Drawer space', used, cap, ' pieces'), sm?.keys ? limit('BrickLink calls today', sm.calls_today, sm.calls_today + sm.calls_left, '') : null].filter(Boolean);
 
   root.append(h('div', { class: 'dash' },
-    section('Needs attention', todo.length ? h('ul', { class: 'todo' }, todo.map(([t, a]) => h('li', {}, h('span', {}, t), a))) : h('p', { class: 'muted' }, 'Nothing right now.'),
-      activity.length ? [h('h3', { style: { marginTop: '18px' } }, 'Recent changes'), h('ul', { class: 'activity' }, activity.slice(0, 6).map((a) => h('li', {}, h('span', {}, a.detail), h('time', {}, new Date(a.at + 'Z').toLocaleDateString()))))] : null),
-    section('Store limits', rings.length ? h('div', { class: 'rings' }, rings) : h('p', { class: 'muted' }, 'Connect BrickLink and add storage to see your limits here.'))));
+    h('div', {},
+      section('To do', todo.length ? h('ul', { class: 'todo' }, todo.map(([t, a]) => h('li', {}, h('span', {}, t), a))) : h('p', { class: 'muted' }, 'Nothing right now.')),
+      section('Last 30 days', salesStacks(days))),
+    h('div', {},
+      section('Sales', sums),
+      limits.length ? section('Room left', limits) : null,
+      activity.length ? section('Recent changes', h('ul', { class: 'activity' }, activity.slice(0, 7).map((a) => h('li', {}, h('span', {}, a.detail), h('time', {}, new Date(a.at + 'Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric' })))))) : null)));
 };
+
+// One stack of bricks per day; every brick is worth the same round amount.
+function salesStacks(days) {
+  const top = Math.max(...days.map((d) => d.sales));
+  if (!top) return h('p', { class: 'muted' }, 'Each day you sell something, a stack of bricks goes up here.');
+  let brick = 0.1;
+  for (let i = 0; top / brick > 11; i++) brick *= [2, 2.5, 2][i % 3];
+  const date = (d, o) => new Date(d.date + 'T12:00').toLocaleDateString(undefined, o);
+  const said = h('span', {}, `One brick is ${money(brick, brick < 1 ? 2 : 0)}`);
+  const usual = said.textContent;
+  const tell = (d) => `${date(d, { weekday: 'long', month: 'long', day: 'numeric' })}: ${money(d.sales, 2)}, ${plural(d.orders, 'order')}`;
+  return h('div', {},
+    h('div', { class: 'stacks', style: { height: `${Math.round(top / brick) * 14 + 16}px` }, role: 'img', 'aria-label': `Sales per day, ${money(top, 2)} on the best day`, onmouseleave: () => { said.textContent = usual; } },
+      days.map((d, i) => h('div', { class: 'day' + (i === days.length - 1 ? ' now' : ''), onmouseenter: () => { said.textContent = tell(d); } },
+        Array.from({ length: d.sales ? Math.max(1, Math.round(d.sales / brick)) : 0 }, () => h('i'))))),
+    h('div', { class: 'stacks-foot' }, h('span', {}, date(days[0], { month: 'short', day: 'numeric' })), said, h('span', {}, 'Today')));
+}
 
 // ---------------------------------------------------------------- scan & add
 const scanState = { mode: localStorage.getItem('scanMode') || 'all', file: null, previewUrl: null, result: null, chosen: null };
@@ -538,7 +616,7 @@ views.scan = async (root) => {
     current = null; scanState.chosen = null; scanState.result = null; scanState.file = null;
     addBtn.onclick = addItem; addBtn.textContent = 'Add to inventory';
     results.replaceChildren(); manualOut.replaceChildren(); manualIn.value = '';
-    formHolder.replaceChildren(h('p', { class: 'muted', style: { margin: 0 } }, 'The piece you show shows up here. Set its color, count and condition.'));
+    formHolder.replaceChildren(h('p', { class: 'muted', style: { margin: 0 } }, 'The piece you show appears here. Set its color, count and condition.'));
     s2.dim(true); refreshSuggestion(true);
   }
   reset();
@@ -549,6 +627,8 @@ views.scan = async (root) => {
     if (f) identify(f);
   };
   document.addEventListener('paste', onPaste);
+  if (scanState.lookUp) { manualIn.value = scanState.lookUp; scanState.lookUp = null; manualAdd(); }
+  else onShown(root, () => manualIn.focus());
 };
 
 // ---------------------------------------------------------------- inventory
@@ -572,14 +652,14 @@ views.inventory = async (root, params) => {
     list.replaceChildren(h('p', { class: 'small muted', style: { margin: '0 0 6px' } }, `${plural(rows.length, 'lot')}, ${plural(rows.reduce((a, r) => a + r.qty, 0), 'piece')}, worth ${money(total)}`),
       h('table', { class: 'list' },
         h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'Qty'), h('th', {}, 'Item'), h('th', {}, 'Color'), h('th', {}, 'Condition'), h('th', {}, 'Stored in'), h('th', { class: 'num' }, 'Value'))),
-        h('tbody', {}, rows.map((r) => h('tr', { class: 'click', tabindex: 0, onclick: () => openItem(r.id, load), onkeydown: (e) => { if (e.key === 'Enter') openItem(r.id, load); } },
+        rowsInto(h('tbody'), rows, (r) => h('tr', { class: 'click' + (sheetItem === r.id && document.body.classList.contains('sheet-open') ? ' sel' : ''), tabindex: 0, onclick: () => openItem(r.id, load), onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) openItem(r.id, load); } },
           h('td', {}, img(itemPic(r))),
-          h('td', { class: 'num qty' }, `${r.qty}x`),
+          h('td', { class: 'num qty' }, qtyStepper(r)),
           h('td', {}, h('div', { class: 'itemno' }, r.name || r.item_no), h('div', { class: 'sub2' }, r.kind === 'part' ? r.item_no : `${kindLabel[r.kind]} ${r.item_no}`)),
           h('td', {}, h('span', { class: 'row', style: { gap: '7px', flexWrap: 'nowrap' } }, swatch(r), r.color_name || '')),
           h('td', {}, condText(r.condition), r.damaged ? [' ', h('span', { class: 'chip dmg', title: (r.damage_tags || []).join(', ') }, `${r.damage_severity || ''} damage`)] : null),
           h('td', {}, r.location || h('span', { class: 'chip warn' }, 'Unsorted')),
-          h('td', { class: 'num' }, r.current_value != null ? money(r.current_value * r.qty) : '–'))))));
+          h('td', { class: 'num' }, r.current_value != null ? money(r.current_value * r.qty) : '–')))));
   };
   let t;
   root.append(h('div', { class: 'row', style: { marginBottom: '18px' } },
@@ -592,9 +672,25 @@ views.inventory = async (root, params) => {
   await load();
 };
 
+// − and + right in the list. Saves half a second after the last click.
+function qtyStepper(r) {
+  const n = h('span', {}, num(r.qty));
+  let t;
+  const by = (d) => (e) => {
+    e.stopPropagation();
+    if (r.qty + d < 1) return toast('To remove a piece, open it and choose Remove.');
+    r.qty += d; n.textContent = num(r.qty);
+    clearTimeout(t);
+    t = setTimeout(() => api('/items/' + r.id, { method: 'PUT', body: { qty: r.qty } }).catch(fail), 500);
+  };
+  return h('span', { class: 'step-qty' }, h('button', { type: 'button', tabindex: -1, 'aria-label': 'One less', onclick: by(-1) }, '−'), n, h('button', { type: 'button', tabindex: -1, 'aria-label': 'One more', onclick: by(1) }, '+'));
+}
+
 async function openItem(id, onChanged) {
+  sheetItem = id;
   openSheet(spinner());
-  const [item, storage] = await Promise.all([api('/items/' + id), loadStorage()]);
+  const [item, storage] = await Promise.all([api('/items/' + id), loadStorage()]).catch(sheetFailed);
+  if (sheetItem !== id) return; // you've already gone on to the next one
   let edited = { ...item };
   const putaway = h('div');
   const form = itemForm(item, { showStorage: true, storage, onChange: (it) => { edited = it; } });
@@ -721,7 +817,7 @@ views.storage = async (root, params) => {
         h('div', { class: 'row' },
           h('button', { class: 'btn sm', onclick: async () => { await api('/storage', { method: 'POST', body: { name: 'Repair bin', type: 'bin', accepts: 'any', is_damaged_bin: true } }); toast('Repair bin added. Damaged pieces go there now.'); render(); } }, 'Add a repair bin'),
           h('button', { class: 'btn sm', onclick: async () => { await api('/storage/bulk', { method: 'POST', body: { name: 'Damaged parts', rows: 2, cols: 4, child_label: 'Drawer', accepts: 'any', is_damaged_bin: true } }); toast('Damaged parts cabinet added. Damaged pieces are sorted into its drawers.'); render(); } }, 'Add a damaged-parts cabinet'))));
-    if (highlight) setTimeout(() => $('.drawer.hl')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50);
+    if (highlight) onShown(root, () => $('.drawer.hl')?.scrollIntoView({ block: 'center' }));
   }
   await render();
 };
@@ -773,7 +869,8 @@ async function quickStart() {
 }
 
 function dialog(title, body, acts) {
-  const d = h('dialog', {}, h('h2', {}, title), body, h('div', { class: 'row', style: { justifyContent: 'flex-end', marginTop: '22px' } }, h('button', { class: 'btn ghost', onclick: () => d.close() }, 'Cancel'), acts(d)));
+  const d = h('dialog', {}, h('h2', {}, title), body);
+  d.append(h('div', { class: 'row', style: { justifyContent: 'flex-end', marginTop: '22px' } }, h('button', { class: 'btn ghost', onclick: () => d.close() }, 'Cancel'), acts(d)));
   d.addEventListener('close', () => d.remove());
   document.body.append(d); d.showModal();
   return d;
@@ -810,7 +907,7 @@ async function unitDialog(u, done) {
 
 async function unitSheet(u, done) {
   openSheet(spinner());
-  const items = await api('/items?storage_id=' + u.id);
+  const items = await api('/items?storage_id=' + u.id).catch(sheetFailed);
   const rule = { ...(u.rule || {}) };
   const rin = (k, ph) => h('input', { type: 'text', value: rule[k] || '', placeholder: ph, oninput: (e) => { rule[k] = e.target.value; } });
   openSheet(h('div', { class: 'col', style: { gap: '18px' } },
@@ -923,7 +1020,7 @@ views.organize = async (root) => {
   const labelOf = (id) => meta.strategies.find((x) => x.id === id)?.label || id;
 
   // Claude designs a plan from what you own, how many of each, and your drawers.
-  const designBox = h('div');
+  const designBox = h('div', { style: { marginBottom: '36px' } });
   root.append(designBox);
   const saved = await api('/organize/custom');
   const SPLIT_TEXT = { none: 'one drawer', color: 'a drawer per color', color_family: 'a drawer per color family', category: 'a drawer per category', part: 'a drawer per part', size: 'a drawer per size', minifig: 'a drawer per minifig part' };
@@ -1102,44 +1199,40 @@ views.lookup = async (root, params) => {
     out.replaceChildren(spinner('Looking it up'));
     try {
       const r = await api(`/lookup/${kindSel.value}/${encodeURIComponent(no)}`);
-      const be = r.sources.brickeconomy; const pg = r.sources.price_guide;
-      const valueNew = be?.value_new ?? pg?.value_new; const valueUsed = be?.value_used ?? pg?.value_used;
+      const pg = r.sources.price_guide;
+      const valueNew = pg?.value_new; const valueUsed = pg?.value_used;
       out.replaceChildren(h('div', { class: 'grid2', style: { alignItems: 'start' } },
         h('div', { class: 'col', style: { gap: '22px' } },
           h('div', { class: 'callout row', style: { flexWrap: 'nowrap', alignItems: 'flex-start' } }, img(r.image_url, 'thumb lg'),
-            h('div', {}, h('h2', { style: { margin: 0 } }, r.name || no), h('div', { class: 'muted' }, [no, r.theme, be?.subtheme, r.year].filter(Boolean).join(', ')),
-              be ? h('div', { style: { marginTop: '8px' } }, be.retired ? h('span', { class: 'chip warn' }, `Retired ${be.retired_date || ''}`.trim()) : h('span', { class: 'chip ok' }, 'Still sold in stores')) : null)),
+            h('div', {}, h('h2', { style: { margin: 0 } }, r.name || no), h('div', { class: 'muted' }, [no, r.theme, r.year].filter(Boolean).join(', ')))),
           h('div', { class: 'stats', style: { margin: 0 } },
-            stat('New', money(valueNew)), stat('Used', money(valueUsed)),
-            be?.retail != null ? stat('Store price', money(be.retail), valueNew && be.retail ? h('span', { class: valueNew >= be.retail ? 'pos' : 'neg' }, `${pct(((valueNew - be.retail) / be.retail) * 100)} vs store`) : null) : null),
-          be ? h('dl', { class: 'kv' },
-            h('dt', {}, 'Pieces'), h('dd', {}, be.pieces ?? '–'), h('dt', {}, 'Minifigs'), h('dd', {}, be.minifigs ?? '–'),
-            h('dt', {}, 'Change, last 12 months'), h('dd', { class: be.growth_12m >= 0 ? 'pos' : 'neg' }, pct(be.growth_12m)),
-            h('dt', {}, 'Change, last year'), h('dd', {}, pct(be.growth_last_year)),
-            h('dt', {}, 'Released'), h('dd', {}, be.released_date || '–'),
-            h('dt', {}, 'Forecast in 2 years'), h('dd', {}, money(be.forecast_2y)), h('dt', {}, 'Forecast in 5 years'), h('dd', {}, money(be.forecast_5y))) : null,
+            stat('New', money(valueNew)), stat('Used', money(valueUsed))),
           pg ? h('p', { class: 'small muted', style: { margin: 0 } }, `Sold on BrickLink in the last 6 months: new ${money(pg.new?.min)} to ${money(pg.new?.max)}, used ${money(pg.used?.min)} to ${money(pg.used?.max)}.`) : null,
           r.errors.length ? h('p', { class: 'small', style: { color: 'var(--red)', margin: 0 } }, r.errors.join(' ')) : null,
-          !Object.keys(r.sources).length && !r.errors.length ? h('p', { class: 'small muted', style: { margin: 0 } }, 'Connect BrickLink in Settings to see prices here.') : null,
+          !r.sources.bricklink && !pg && !r.errors.length ? h('p', { class: 'small muted', style: { margin: 0 } }, 'Connect BrickLink in Settings to see prices here.') : null,
           h('div', { class: 'row' },
-            h('button', { class: 'btn primary', onclick: () => { go('scan'); setTimeout(() => { const m = $('#manualNo'); if (m) { m.value = no; m.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); } }, 80); } }, 'Add to inventory'),
+            h('button', { class: 'btn primary', onclick: () => { scanState.lookUp = no; go('scan'); } }, 'Add to inventory'),
             kindSel.value === 'set' ? h('button', { class: 'btn', onclick: async (e) => {
               if (!confirm(`Add every part and minifig from set ${no} to your inventory? Each one is filed in a drawer.`)) return;
-              e.currentTarget.disabled = true;
+              const b = e.currentTarget; b.disabled = true;
               try { const p = await api(`/sets/${encodeURIComponent(no)}/partout`, { method: 'POST', body: { condition: 'used' } }); toast(`Added ${plural(p.lots, 'lot')}, ${p.placed} filed in drawers.`); } catch (er) { fail(er); }
-              e.currentTarget.disabled = false;
+              b.disabled = false;
             } }, 'Part it out') : null)),
         h('div', { class: 'col', style: { gap: '28px' } },
-          section('Price history', lineChart(be?.history?.length
-            ? [{ name: 'New', color: VALUE, points: be.history.map((x) => ({ x: x.date, y: x.value })) }]
-            : [{ name: 'New', color: VALUE, points: r.history.map((x) => ({ x: x.date, y: x.value_new })) }, { name: 'Used', color: PAID, points: r.history.map((x) => ({ x: x.date, y: x.value_used })) }])),
+          section('Price history', lineChart([{ name: 'New', color: VALUE, points: r.history.map((x) => ({ x: x.date, y: x.value_new })) }, { name: 'Used', color: PAID, points: r.history.map((x) => ({ x: x.date, y: x.value_used })) }])),
           section('In your inventory', r.owned.length ? h('ul', { class: 'todo' }, r.owned.map((o) => h('li', {},
-            h('span', {}, h('span', { class: 'qty' }, `${o.qty}x `), o.condition === 'new' ? 'new' : 'used', o.damaged ? ', damaged' : '', o.color_name ? `, ${o.color_name}` : ''), h('span', { class: 'muted' }, o.location || 'Unsorted'))))
+            h('span', {}, h('span', { class: 'qty' }, `${o.qty}x `), condText(o.condition).toLowerCase(), o.damaged ? ', damaged' : '', o.color_name ? `, ${o.color_name}` : ''), h('span', { class: 'muted' }, o.location || 'Unsorted'))))
             : h('p', { class: 'muted' }, 'You don’t own this yet.')))));
     } catch (e) { out.replaceChildren(h('p', { style: { color: 'var(--red)' } }, e.message)); }
   }
   if (q.value) run();
 };
+
+// ---------------------------------------------------------------- orders
+const PLATFORMS = ['BrickLink', 'BrickOwl', 'eBay', 'In person', 'Other'];
+const orderState = { direction: 'sale', open: true };
+let orderMeta = null;
+const statusChip = (o) => h('span', { class: 'chip status-' + o.status }, orderMeta?.status?.[o.status] || o.status);
 
 views.orders = async (root) => {
   orderMeta ||= await api('/orders/meta');
@@ -1202,8 +1295,8 @@ function orderDialog(direction, done) {
 
 async function orderSheet(id, done) {
   openSheet(spinner());
-  orderMeta ||= await api('/orders/meta');
-  const o = await api('/orders/' + id);
+  orderMeta ||= await api('/orders/meta').catch(sheetFailed);
+  const o = await api('/orders/' + id).catch(sheetFailed);
   const isSale = o.direction === 'sale';
   const reopen = () => { done?.(); orderSheet(id, done); };
   const out = h('div');
@@ -1339,7 +1432,7 @@ views.store = async (root) => {
   async function render() {
     const d = await api('/store' + (st.filter !== 'all' ? `?filter=${st.filter}` : ''));
     const s = d.summary;
-    head.replaceChildren(viewHead('Store', 'Your BrickLink store, priced and kept in step from here. Prices follow the 6-month sold average, discounts are done here, and nothing changes on BrickLink until you’ve seen it.',
+    head.replaceChildren(viewHead('Store', null,
       h('button', { class: 'btn', onclick: () => storeSettingsSheet(render) }, 'Pricing and discounts'),
       h('button', { class: 'btn', disabled: !s.keys, onclick: (e) => busy(e.currentTarget, 'Checking prices', async () => {
         const r = await api('/store/refresh', { method: 'POST', body: {} });
@@ -1357,8 +1450,9 @@ views.store = async (root) => {
         s.rising ? stat('Rising', `${s.rising}`, 'priced from recent sales') : null,
         stat('BrickLink API today', `${s.calls_today.toLocaleString()}`, `${s.calls_left.toLocaleString()} calls left`)].filter(Boolean)),
       h('p', { class: 'small muted', style: { margin: '-18px 0 22px' } }, s.last_refresh ? `Prices checked ${new Date(s.last_refresh).toLocaleString()}. ` : 'Prices haven’t been checked yet. ',
-        d.settings.auto_refresh ? 'They’re checked once a day while the app is open' : 'Daily checking is off',
-        d.settings.auto_refresh && d.settings.auto_push ? (s.synced_once ? ', and changes are sent to BrickLink after.' : '. After your first sync, changes are sent to BrickLink after each check.') : '.')].filter(Boolean));
+        !d.settings.auto_sync ? 'Automatic sync is off: turn it on in Pricing and discounts.'
+          : !s.synced_once ? 'Check and send the first changes yourself. After that, everything syncs on its own.'
+          : 'Orders, quantities and prices sync with BrickLink on their own.')].filter(Boolean));
     const alerts = await api('/store/alerts');
     alertsEl.replaceChildren(alerts.length ? section(`Price jumps (${alerts.length})`, h('p', { class: 'small muted', style: { marginTop: 0 } }, 'These went up a lot. Listed ones keep their old price until you choose, so they don’t sell cheap.'),
       h('table', { class: 'list' }, h('tbody', {}, alerts.map((a) => h('tr', {},
@@ -1385,7 +1479,7 @@ views.store = async (root) => {
     }
     list.replaceChildren(h('table', { class: 'list store' },
       h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Piece'), h('th', { class: 'num' }, 'For sale'), h('th', {}, '6-month average'), h('th', { class: 'num' }, 'Your price'), h('th', {}, 'On BrickLink'), h('th', {}, ''))),
-      h('tbody', {}, d.listings.map((l) => h('tr', { class: 'click' + (l.active ? '' : ' off') + (l.market?.used_recent && l.price_mode === 'auto' ? ' rising' : ''), tabindex: 0, onclick: () => listingSheet(l.id, render), onkeydown: (e) => { if (e.key === 'Enter') listingSheet(l.id, render); } },
+      rowsInto(h('tbody'), d.listings, (l) => h('tr', { class: 'click' + (l.active ? '' : ' off') + (l.market?.used_recent && l.price_mode === 'auto' ? ' rising' : ''), tabindex: 0, onclick: () => listingSheet(l.id, render), onkeydown: (e) => { if (e.key === 'Enter') listingSheet(l.id, render); } },
         h('td', {}, img(itemPic(l.item))),
         h('td', {}, h('div', { class: 'itemno' }, l.item.name || l.item.item_no),
           h('div', { class: 'sub2 row', style: { gap: '7px' } }, `${l.item.kind === 'part' ? '' : kindLabel[l.item.kind] + ' '}${l.item.item_no}`, l.item.color_name ? h('span', { class: 'row', style: { gap: '5px', flexWrap: 'nowrap' } }, swatch(l.item), l.item.color_name) : null, h('span', {}, condText(l.item.condition)), l.item.damaged ? h('span', { class: 'chip dmg' }, 'Damaged') : null)),
@@ -1393,7 +1487,7 @@ views.store = async (root) => {
         h('td', {}, marketText(l)),
         h('td', { class: 'num' }, l.price != null ? h('b', {}, money(l.price)) : h('span', { class: 'muted' }, '–'), h('div', { class: 'sub2' }, l.price_mode === 'manual' ? 'your price' : (l.price_note?.steps?.filter((x) => !/^Recent sales/.test(x[0])).length > 1 ? l.price_note.steps.slice(1).filter((x) => !/^Recent sales/.test(x[0])).map((x) => x[0].replace(/ \(.*\)/, '')).join(', ') : ''))),
         h('td', {}, l.bl_inventory_id ? h('div', {}, `${l.bl_qty} at ${money(l.bl_price)}`) : h('span', { class: 'muted' }, 'Not yet')),
-        h('td', {}, h('div', { class: 'col', style: { gap: '4px', alignItems: 'flex-start' } }, l.market?.used_recent && l.price_mode === 'auto' ? h('span', { class: 'chip rising', title: `Recent sales are ${Math.round((l.market.recent_avg / l.market.six_avg - 1) * 100)}% above the 6-month average` }, '▲ Rising') : null, storeStatus(l))))))));
+        h('td', {}, h('div', { class: 'col', style: { gap: '4px', alignItems: 'flex-start' } }, l.market?.used_recent && l.price_mode === 'auto' ? h('span', { class: 'chip rising', title: `Recent sales are ${Math.round((l.market.recent_avg / l.market.six_avg - 1) * 100)}% above the 6-month average` }, 'Rising') : null, storeStatus(l)))))));
   }
   await render();
 };
@@ -1405,18 +1499,20 @@ function listDialog(unlisted, done) {
     h('p', { style: { margin: 0 } }, `${unlisted.toLocaleString()} lots in your inventory aren’t listed yet. List them all, or open a piece in Inventory to list just that one.`),
     h('div', { class: 'row' }, box('part', 'Parts'), box('minifig', 'Minifigs'), box('set', 'Sets')),
     fld('Price', h('select', { onchange: (e) => { v.price_mode = e.target.value; } }, h('option', { value: 'auto' }, '6-month sold average, with my discounts'), h('option', { value: 'manual' }, 'I’ll set each price'))),
-    h('p', { class: 'small muted', style: { margin: 0 } }, 'Nothing goes to BrickLink yet: you review the changes first.')),
+    h('p', { class: 'small muted', style: { margin: 0 } }, 'They go to BrickLink with the next sync, once they have a price.')),
   (d) => h('button', { class: 'btn primary', onclick: async () => {
     try { const r = await api('/store/list', { method: 'POST', body: { all_unlisted: true, kinds: v.kinds, price_mode: v.price_mode } }); d.close(); toast(`Listed ${plural(r.listed, 'lot')}. Refresh prices to price them.`); done(); } catch (e) { fail(e); }
   } }, 'List them'));
 }
 
 async function listingSheet(id, done) {
+  const asked = sheetItem = `listing ${id}`;
   openSheet(spinner());
-  const l = await api(`/store/listings/${id}`);
+  const l = await api(`/store/listings/${id}`).catch(sheetFailed);
   const reopen = () => { done?.(); listingSheet(id, done); };
   const put = async (body) => { try { await api(`/store/listings/${id}`, { method: 'PUT', body }); reopen(); } catch (e) { fail(e); } };
   const history = await api(`/store/market/${l.item.id}`).catch(() => []);
+  if (sheetItem !== asked) return;
   const ok = history.filter((m) => m.status === 'ok' && m.avg);
   let manual = l.manual_price ?? l.price ?? '';
   const note = l.price_note || {};
@@ -1462,7 +1558,7 @@ async function syncSheet(done) {
   openSheet(spinner('Reading your BrickLink store'));
   let pull = null;
   try { pull = await api('/store/pull', { method: 'POST' }); } catch (e) { openSheet(h('div', { class: 'col' }, h('h2', {}, 'Couldn’t read your BrickLink store'), h('p', {}, e.message))); return; }
-  const pv = await api('/store/preview');
+  const pv = await api('/store/preview').catch(sheetFailed);
   done?.();
   const group = (op, title) => {
     const ops = pv.ops.filter((o) => o.op === op);
@@ -1528,16 +1624,19 @@ function storeSettingsSheet(done) {
         h('div', { class: 'row' }, fld('Flag when the price rises by (%)', num('jump_pct', { min: 5, max: 500 }))),
         h('div', {}, h('div', { class: 'small', style: { marginBottom: '6px' } }, 'Watch'), kinds('jump_kinds')),
         h('div', { class: 'row' }, fld('Ask me before a price drops by more than (%)', num('max_drop_pct', { min: 5, max: 95 })))),
-      h('div', { class: 'col' }, h('h3', { style: { margin: 0 } }, 'Every day'),
+      h('div', { class: 'col' }, h('h3', { style: { margin: 0 } }, 'Automatic'),
+        chk('auto_sync', 'Keep BrickLink in step every 10 minutes while the app is open'),
         chk('auto_refresh', 'Check prices once a day while the app is open'),
-        chk('auto_push', 'Then send changes to BrickLink (starts after your first sync)'),
+        chk('auto_push', 'Send my changes to BrickLink without asking (starts after your first sync)'),
         h('div', { class: 'row' }, fld('BrickLink API calls a day, at most', num('daily_budget', { min: 100, max: 5000, step: 100 })))),
       h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: async () => {
         try { await api('/store/settings', { method: 'PUT', body: s }); toast('Saved. Prices are worked out again.'); closeSheet(); done?.(); } catch (e) { fail(e); }
       } }, 'Save'))));
-  }).catch(fail);
+  }).catch((e) => { closeSheet(); fail(e); });
 }
 
+// ---------------------------------------------------------------- Claude
+const chatState = { id: null, log: [] };
 views.claude = async (root) => {
   root.append(viewHead('Ask Claude', 'Claude can look through your inventory and storage, check values, mark damage and move pieces.',
     chatState.log.length ? h('button', { class: 'btn', onclick: async () => { if (chatState.id) await api('/chat/' + chatState.id, { method: 'DELETE' }); chatState.id = null; chatState.log = []; go('claude'); } }, 'New conversation') : null));
@@ -1569,7 +1668,7 @@ views.claude = async (root) => {
     sendBtn.disabled = false; render(); box.focus();
   }
   render();
-  box.focus();
+  onShown(root, () => { log.scrollTop = log.scrollHeight; box.focus(); });
   if (chatState.pending) { box.value = chatState.pending; chatState.pending = null; send(); }
 };
 
@@ -1677,18 +1776,141 @@ function go(view, query = '') {
 }
 
 let routing = 0;
-async function route() {
+let currentView = null;
+const scrolls = {}; // where you were on each page
+const shownHooks = new WeakMap();
+// Runs once the page is on screen (it's built out of sight first).
+function onShown(root, fn) { if (root.isConnected) fn(); else shownHooks.set(root, [...(shownHooks.get(root) || []), fn]); }
+
+// The page you're leaving stays up until the next one is ready, so nothing flashes.
+async function route({ quiet = false } = {}) {
   const token = ++routing;
   const [path, qs] = location.hash.replace(/^#\/?/, '').split('?');
   const name = views[path] ? path : 'dashboard';
+  const main = $('#main');
+  if (currentView) scrolls[currentView] = main.scrollTop;
+  currentView = name;
+  const back = scrolls[name] || 0;
   if (name !== 'scan') stopCamera();
-  closeSheet();
-  document.querySelectorAll('#nav a').forEach((a) => { const on = a.dataset.view === name; a.classList.toggle('active', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  if (!quiet) closeSheet();
+  document.querySelectorAll('#nav a').forEach((a) => { const on = a.dataset.view === (name === 'stickers' ? 'storage' : name); a.classList.toggle('active', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   const fresh = h('div');
-  $('#view').replaceChildren(fresh);
-  try { await views[name](fresh, new URLSearchParams(qs || '')); } catch (e) { if (token === routing) fresh.append(h('p', { style: { color: 'var(--red)' } }, e.message)); }
-  $('#main').scrollTop = 0;
+  const show = () => {
+    if (fresh.isConnected || token !== routing) return;
+    $('#view').replaceChildren(fresh);
+    main.scrollTop = back;
+    for (const fn of shownHooks.get(fresh) || []) fn();
+  };
+  const slow = quiet ? 0 : setTimeout(show, 250);
+  try { await views[name](fresh, new URLSearchParams(qs || '')); } catch (e) { fresh.append(h('p', { style: { color: 'var(--red)' } }, e.message)); }
+  clearTimeout(slow);
+  const early = fresh.isConnected;
+  show();
+  // Shown before its list was there: go back to your spot now, unless you've already moved.
+  if (early && token === routing && !main.scrollTop) main.scrollTop = back;
 }
 
-window.addEventListener('hashchange', route);
-loadMeta().then(route).catch(fail);
+// ================================================================ find anything (⌘K)
+function openFind() {
+  const box = $('#find');
+  if (box.open) return box.close();
+  let hits = []; let at = 0; let asked = 0; let t;
+  const pages = [...document.querySelectorAll('#nav a')].map((a) => ({ name: a.firstChild.textContent, note: 'Page', go: () => { location.hash = a.getAttribute('href'); } }));
+  const list = h('ul', { role: 'listbox' });
+  const none = h('p', { class: 'muted small' });
+  const pick = (i) => { const x = hits[i]; if (x) { box.close(); x.go(); } };
+  const draw = () => {
+    list.replaceChildren(...hits.map((x, i) => h('li', { role: 'option', 'aria-selected': String(i === at), onclick: () => pick(i), onmousemove: () => { if (at !== i) { at = i; mark(); } } },
+      x.picture !== undefined ? img(x.picture) : h('span'), h('span', {}, h('b', {}, x.name), x.sub ? h('small', {}, x.sub) : null), h('em', {}, x.note))));
+  };
+  const mark = () => [...list.children].forEach((li, i) => { li.setAttribute('aria-selected', String(i === at)); if (i === at) li.scrollIntoView({ block: 'nearest' }); });
+  // Pages and drawers show as you type, then your pieces, then the whole catalog.
+  async function look() {
+    const q = input.value.trim(); const mine = ++asked; const low = q.toLowerCase();
+    const has = (x) => String(x || '').toLowerCase().includes(low);
+    let mineItems = []; let catalog = [];
+    const here = pages.filter((p) => !q || has(p.name));
+    const drawers = q ? storageCache.filter((u) => !u.children && (has(u.name) || has(u.slot_key))).slice(0, 4).map((u) => ({ name: u.path, sub: u.slot_key, note: 'Drawer', go: () => go('storage', `?hl=${u.id}`) })) : [];
+    const update = (done) => { const was = hits[at]?.name; hits = [...here, ...mineItems, ...drawers, ...catalog]; at = done ? Math.max(0, hits.findIndex((x) => x.name === was)) : 0; none.textContent = done && !hits.length ? `Nothing called “${q}”.` : ''; draw(); };
+    if (!q) return update(true);
+    if (here.length || drawers.length) update();
+    const items = await api('/items?q=' + encodeURIComponent(q));
+    if (mine !== asked) return;
+    mineItems = items.slice(0, 8).map((r) => ({ name: r.name || r.item_no, sub: [r.item_no, r.color_name, `${num(r.qty)} in stock`].filter(Boolean).join(', '), picture: itemPic(r), note: r.location || 'Unsorted', go: () => openItem(r.id, () => route({ quiet: true })) }));
+    if (mineItems.length) update();
+    const more = q.length > 1 ? await api('/search?limit=6&q=' + encodeURIComponent(q)).catch(() => []) : [];
+    if (mine !== asked) return;
+    catalog = more.map((r) => ({ name: r.name, sub: `${kindLabel[r.kind]} ${r.item_no}`, picture: r.image_url, note: 'Add this', go: () => { scanState.lookUp = r.item_no; if (location.hash === '#/scan') route(); else go('scan'); } }));
+    update(true);
+  }
+  const input = h('input', { type: 'text', placeholder: 'A piece, drawer or page', 'aria-label': 'Find anything', autocomplete: 'off', spellcheck: 'false',
+    oninput: () => { clearTimeout(t); t = setTimeout(() => look().catch(fail), 90); },
+    onkeydown: (e) => {
+      const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      if (d && hits.length) { e.preventDefault(); at = (at + d + hits.length) % hits.length; mark(); }
+      if (e.key === 'Enter') { e.preventDefault(); pick(at); }
+    } });
+  box.replaceChildren(input, list, none);
+  box.showModal(); input.focus();
+  loadStorage().catch(() => {}); look();
+}
+$('#findBtn').addEventListener('click', openFind);
+$('#find').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+
+// ================================================================ keyboard and lists
+const typing = (el) => !!el?.closest?.('input:not([type=checkbox]), textarea, select, [contenteditable]');
+document.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey) {
+    if (e.key === 'k') { e.preventDefault(); openFind(); }
+    else if (e.key === ',') { e.preventDefault(); go('settings'); }
+    else if (e.key === 'f') { const f = $('#view input[type=search]'); if (f) { e.preventDefault(); f.focus(); f.select(); } }
+    else if (/^\d$/.test(e.key) && !e.shiftKey && !e.altKey) { const a = document.querySelectorAll('#nav a')[(Number(e.key) + 9) % 10]; if (a) { e.preventDefault(); location.hash = a.getAttribute('href'); } }
+    return;
+  }
+  if ($('dialog[open]')) return;
+  if (e.key === 'Escape') return closeSheet();
+  if (e.key === '/' && !typing(e.target)) { const f = $('#view input[type=search]'); if (f) { e.preventDefault(); f.focus(); } return; }
+  // Up and down walk the list. With a piece open beside it, the sheet follows.
+  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !(typing(e.target) && e.target.type !== 'search') && !e.target.closest?.('#sheet')) {
+    const on = document.activeElement?.closest?.('#view tr.click') || $('#view tr.sel');
+    const next = on ? (e.key === 'ArrowDown' ? on.nextElementSibling : on.previousElementSibling) : $('#view tr.click');
+    if (!next?.matches('tr.click')) return;
+    e.preventDefault(); next.focus({ preventScroll: true }); next.scrollIntoView({ block: 'nearest' });
+    if (document.body.classList.contains('sheet-open')) { clearTimeout(follow); follow = setTimeout(() => next.click(), 110); }
+  }
+});
+let follow = 0;
+$('#main').addEventListener('click', (e) => {
+  const row = e.target.closest('tr.click');
+  $('tr.sel')?.classList.remove('sel');
+  if (row) row.classList.add('sel');
+  else if (document.body.classList.contains('sheet-open') && !e.target.closest('a, button, input, select, textarea, label')) closeSheet();
+}, true);
+
+// ================================================================ BrickLink, kept in step
+let syncRev = null;
+const ago = (iso) => { const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(iso).toLocaleDateString(); };
+async function showSync(st) {
+  const [title, sub, warn, act] = !st.keys ? ['Connect BrickLink', 'To sync your store', false, () => go('settings')]
+    : st.running ? ['Syncing BrickLink', 'Orders, stock and prices', false, null]
+    : st.review ? ['Check BrickLink changes', st.review, true, () => go('store')]
+    : st.error ? ['BrickLink didn’t sync', st.error, true, syncNow]
+    : ['BrickLink', st.last_sync ? `Synced ${ago(st.last_sync)}${st.waiting ? `, ${st.waiting} waiting` : ''}` : 'Not synced yet', false, syncNow];
+  const b = $('#sync');
+  b.hidden = false; b.className = warn ? 'warn' : ''; b.onclick = act; b.title = st.keys && !st.review ? 'Sync now' : '';
+  b.replaceChildren(h('b', {}, title), h('span', {}, sub));
+  const badge = $('#nav a[data-view=orders] .n'); badge.hidden = !st.to_ship; badge.textContent = st.to_ship || ''; badge.title = `${plural(st.to_ship || 0, 'order')} to ship`;
+  // Something came in: update the page you're on, unless you're in the middle of something.
+  const news = syncRev !== null && st.rev !== syncRev; syncRev = st.rev;
+  if (news && ['dashboard', 'inventory', 'orders', 'store', 'storage'].includes(currentView) && !document.body.classList.contains('sheet-open') && !$('dialog[open]') && !typing(document.activeElement)) route({ quiet: true });
+}
+const checkSync = () => api('/sync').then(showSync).catch(() => {});
+async function syncNow() {
+  setTimeout(checkSync, 60);
+  try { const st = await api('/sync', { method: 'POST' }); showSync(st); if (!st.review) toast('BrickLink is in step.'); } catch (e) { fail(e); checkSync(); }
+}
+setInterval(() => { if (!document.hidden) checkSync(); }, 15000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkSync(); });
+
+window.addEventListener('hashchange', () => route());
+loadMeta().then(() => { route(); checkSync(); }).catch(fail);

@@ -201,6 +201,16 @@ CREATE TABLE IF NOT EXISTS activity (
   action TEXT NOT NULL,
   detail TEXT
 );
+
+-- BrickLink lots whose piece was deleted or sold out here: the next sync takes them down.
+CREATE TABLE IF NOT EXISTS orphan_lots (bl_inventory_id INTEGER PRIMARY KEY, bl_qty INTEGER, bl_price REAL, item TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS keep_orphan_lot BEFORE DELETE ON items
+WHEN EXISTS (SELECT 1 FROM listings WHERE item_id = OLD.id AND bl_inventory_id IS NOT NULL)
+BEGIN
+  INSERT OR REPLACE INTO orphan_lots(bl_inventory_id, bl_qty, bl_price, item)
+  SELECT bl_inventory_id, bl_qty, bl_price, json_object('kind', OLD.kind, 'item_no', OLD.item_no, 'name', OLD.name, 'color_id', OLD.color_id,
+    'color_name', OLD.color_name, 'condition', OLD.condition, 'image_url', OLD.image_url) FROM listings WHERE item_id = OLD.id;
+END;
 `;
 
 export async function initDb({ dataDir, codec } = {}) {
@@ -271,17 +281,18 @@ export const db = {
   transaction(fn) {
     raw.run('BEGIN');
     try { const r = fn(); raw.run('COMMIT'); scheduleSave(); return r; }
-    catch (e) { raw.run('ROLLBACK'); throw e; }
+    catch (e) { try { raw.run('ROLLBACK'); } catch { /* SQLite already rolled back */ } throw e; }
   },
 };
 
-const SECRET_KEYS = new Set(['anthropic_key', 'rebrickable_key', 'brickeconomy_key',
+const SECRET_KEYS = new Set(['anthropic_key',
   'bricklink_consumer_key', 'bricklink_consumer_secret', 'bricklink_token', 'bricklink_token_secret']);
 
 export function getSetting(key, fallback = null) {
   const row = db.get('SELECT value FROM settings WHERE key = ?', key);
   if (!row) return fallback;
-  let v = JSON.parse(row.value);
+  let v;
+  try { v = JSON.parse(row.value); } catch { return fallback; }
   if (SECRET_KEYS.has(key) && v && typeof v === 'object' && v.enc) {
     try { v = secretCodec ? secretCodec.decrypt(v.enc) : null; } catch { v = null; }
   }

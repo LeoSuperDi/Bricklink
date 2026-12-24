@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { dataFile } from './db.js';
 import { colorByName, inferCategory, partCategory, MINIFIG_CATEGORY } from './catalog.js';
@@ -19,6 +20,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED = path.join(here, '..', 'assets', 'catalog', 'catalog.json.gz');
 export const BUNDLED_BL = path.join(here, '..', 'assets', 'catalog', 'bricklink.json.gz');
 const KINDS = ['part', 'minifig', 'set'];
+const SLICE = 3000;
 
 let base = null; // the shipped catalog
 let baseBL = null; // BrickLink's catalog as shipped: { built, part: [[no, name, category, year]], minifig: [...], set: [...] }
@@ -70,8 +72,28 @@ function readUser() {
   try { return p && fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null; } catch { return null; }
 }
 
+let building = null; // the load in progress, done in slices
 function load() {
   if (index && userFile === userCatalogPath()) return index;
+  building ||= build();
+  while (!building.next().done);
+  building = null;
+  return index;
+}
+
+/** Loads the catalog a slice at a time, so the app never freezes while it does. */
+export async function warmCatalog() {
+  const unzip = promisify(zlib.gunzip);
+  const pause = () => new Promise((r) => { setTimeout(r, 4); });
+  try { const b = await unzip(fs.readFileSync(BUNDLED)); base ||= JSON.parse(b.toString('utf8')); await pause(); } catch { /* load() copes */ }
+  try { const b = await unzip(fs.readFileSync(BUNDLED_BL)); baseBL ||= JSON.parse(b.toString('utf8')); await pause(); } catch { /* load() copes */ }
+  if (index) return;
+  building ||= build();
+  // Something may need the catalog meanwhile: load() then finishes the job at once.
+  while (building) { if (building.next().done) building = null; else await pause(); }
+}
+
+function* build() {
   if (!base) {
     try { base = JSON.parse(zlib.gunzipSync(fs.readFileSync(BUNDLED)).toString('utf8')); } catch { base = { parts: [], minifigs: [], sets: [], elements: [], categories: {}, themes: {}, colors: [] }; }
   }
@@ -93,28 +115,41 @@ function load() {
     idx[kind].set(key, e);
     idx.list[kind].push(e);
   };
+  let n = 0;
   // BrickLink's files first, so they take priority over the shipped catalog.
   if (user) {
     for (const kind of KINDS) {
       for (const [no, [name, category, year]] of Object.entries(user[kind] || {})) {
+        if (++n % SLICE === 0) yield;
         add(kind, { kind, item_no: no, name, catalog_category: category || null, year: year || null, source: 'BrickLink' });
       }
     }
   }
   for (const kind of KINDS) {
     for (const [no, name, category, year] of baseBL[kind] || []) {
+      if (++n % SLICE === 0) yield;
       add(kind, { kind, item_no: no, name, catalog_category: category || null, year: year || null, source: 'BrickLink' });
     }
   }
   // Old numbers BrickLink has merged into another (3069b is now 3069, 3626c is now 3626).
   idx.alias = new Map(Object.entries(baseBL.alias || {}).filter(([, to]) => idx.part.has(to)).map(([from, to]) => [from, idx.part.get(to)]));
   const cat = (id) => base.categories[id] || null;
-  for (const [no, name, c] of base.parts) if (!idx.alias.has(no.toLowerCase())) add('part', { kind: 'part', item_no: no, name, catalog_category: cat(c), source: 'Rebrickable' });
-  for (const [no, name, pcs] of base.minifigs) add('minifig', { kind: 'minifig', item_no: no, name, pieces: pcs, source: 'Rebrickable' });
-  for (const [no, name, year, theme, pcs] of base.sets) add('set', { kind: 'set', item_no: no, name, year, theme: topTheme(theme), subtheme: themeName(theme), pieces: pcs, source: 'Rebrickable' });
+  for (const [no, name, c] of base.parts) {
+    if (++n % SLICE === 0) yield;
+    if (!idx.alias.has(no.toLowerCase())) add('part', { kind: 'part', item_no: no, name, catalog_category: cat(c), source: 'Rebrickable' });
+  }
+  for (const [no, name, pcs] of base.minifigs) {
+    if (++n % SLICE === 0) yield;
+    add('minifig', { kind: 'minifig', item_no: no, name, pieces: pcs, source: 'Rebrickable' });
+  }
+  for (const [no, name, year, theme, pcs] of base.sets) {
+    if (++n % SLICE === 0) yield;
+    add('set', { kind: 'set', item_no: no, name, year, theme: topTheme(theme), subtheme: themeName(theme), pieces: pcs, source: 'Rebrickable' });
+  }
   const colors = new Map(base.colors.map(([id, name, rgb]) => [id, { name, rgb }]));
   idx.partColors = new Map();
   for (const [el, part, color] of base.elements) {
+    if (++n % SLICE === 0) yield;
     idx.element.set(String(el), { part, color: colors.get(color) || null });
     const k = part.toLowerCase();
     if (!idx.partColors.has(k)) idx.partColors.set(k, new Set());
@@ -122,7 +157,6 @@ function load() {
   }
   for (const k of KINDS) idx.list[k] = idx.list[k].filter(Boolean);
   index = idx;
-  return idx;
 }
 
 function present(e) {
@@ -284,7 +318,7 @@ export function parseBrickLinkFile(text, filename = '') {
   const cAlt = col(/^alternate/);
   if (cNo < 0 && cCatId >= 0 && cCatName >= 0) {
     // The categories file: id -> name.
-    return { kind: 'categories', categories: Object.fromEntries(lines.slice(1).map((l) => l.split('\t')).map((c) => [c[cCatId].trim(), decode(c[cCatName].trim())])) };
+    return { kind: 'categories', categories: Object.fromEntries(lines.slice(1).map((l) => l.split('\t')).filter((c) => c[cCatId]?.trim()).map((c) => [c[cCatId].trim(), decode((c[cCatName] || '').trim())])) };
   }
   if (cNo < 0 || cName < 0) throw Object.assign(new Error('This doesn’t look like a BrickLink catalog file. On BrickLink, use Catalog Download with "Tab-Delimited File" or "XML", for Parts, Minifigures or Sets.'), { status: 400 });
   const rows = lines.slice(1).map((l) => l.split('\t')).filter((c) => c[cNo]).map((c) => ({
@@ -315,7 +349,7 @@ export function importBrickLink(files) {
   }
   user.imported = new Date().toISOString().slice(0, 10);
   fs.writeFileSync(p, JSON.stringify(user));
-  index = null;
+  index = null; building = null;
   return { added, stats: catalogStats() };
 }
 
@@ -330,12 +364,12 @@ export function rememberBrickLink(kind, no, name, category, year) {
   user[kind][no] = [name, category || null, year || null];
   user.imported ||= new Date().toISOString().slice(0, 10);
   fs.writeFileSync(p, JSON.stringify(user));
-  index = null;
+  index = null; building = null;
 }
 
 export function clearBrickLink() {
   const p = userCatalogPath();
   if (p && fs.existsSync(p)) fs.unlinkSync(p);
-  index = null;
+  index = null; building = null;
   return catalogStats();
 }

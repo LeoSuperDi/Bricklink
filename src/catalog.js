@@ -1,5 +1,5 @@
 // Offline catalog knowledge: common BrickLink colors and part-category inference.
-// Full color/category lists come from Rebrickable when a key is configured.
+// The full parts catalog lives in partsdb.js.
 
 // BrickLink's colors, with BrickLink's color ids (used for BrickLink images, prices and XML).
 // `common` marks the everyday ones shown first in the color picker.

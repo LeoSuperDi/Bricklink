@@ -3,7 +3,7 @@
 import PDFDocument from 'pdfkit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, hydrate, getSetting, logActivity } from './db.js';
+import { db, hydrate, getSetting, setSetting, logActivity } from './db.js';
 import { unitPath, conditionLabel } from './organizer.js';
 import { colorById } from './catalog.js';
 import { cachedImage } from './images.js';
@@ -88,7 +88,8 @@ function cleanLine(b) {
   for (const f of LINE_FIELDS) if (b[f] !== undefined) l[f] = b[f] === '' ? null : b[f];
   if (l.item_id) {
     const it = db.get('SELECT * FROM items WHERE id = ?', l.item_id);
-    if (it) for (const f of ['kind', 'item_no', 'name', 'color_id', 'color_name', 'condition', 'image_url']) if (l[f] == null) l[f] = it[f];
+    if (!it) l.item_id = null; // a piece that's gone from the inventory: keep the line, without the link
+    else for (const f of ['kind', 'item_no', 'name', 'color_id', 'color_name', 'condition', 'image_url']) if (l[f] == null) l[f] = it[f];
   }
   if (l.color_id != null && !l.color_name) l.color_name = colorById(l.color_id)?.name ?? null;
   l.qty = Math.max(1, parseInt(l.qty, 10) || 1);
@@ -139,6 +140,19 @@ export function updateLine(orderId, lineId, body) {
 export function removeLine(orderId, lineId) { db.run('DELETE FROM order_items WHERE id = ? AND order_id = ?', lineId, orderId); return getOrder(orderId); }
 export function deleteOrder(id) { db.run('DELETE FROM orders WHERE id = ?', id); }
 
+// A shipped sale: take its pieces out of the inventory, once.
+function takeOutOfStock(o) {
+  for (const l of o.items) {
+    if (!l.item_id) continue;
+    const it = db.get('SELECT qty FROM items WHERE id = ?', l.item_id);
+    if (!it) continue;
+    if (it.qty <= l.qty) db.run('DELETE FROM items WHERE id = ?', l.item_id);
+    else db.run("UPDATE items SET qty = qty - ?, updated_at = datetime('now') WHERE id = ?", l.qty, l.item_id);
+    db.run('UPDATE order_items SET location = ? WHERE id = ?', l.location, l.id);
+  }
+  db.run('UPDATE orders SET stock_done = 1 WHERE id = ?', o.id);
+}
+
 /**
  * Move an order to a status. A sale takes its pieces out of your inventory when it ships;
  * a purchase puts its pieces into your inventory (and drawers) when it's received.
@@ -152,18 +166,8 @@ export function setStatus(id, status, { receive } = {}) {
   const out = { putaway: [] };
   db.transaction(() => {
     const stamp = new Date().toISOString().slice(0, 10);
-    if (o.direction === 'sale' && ['shipped', 'delivered'].includes(status) && !o.stock_done) {
-      for (const l of o.items) {
-        if (!l.item_id) continue;
-        const it = db.get('SELECT qty, name, item_no FROM items WHERE id = ?', l.item_id);
-        if (!it) continue;
-        if (it.qty <= l.qty) db.run('DELETE FROM items WHERE id = ?', l.item_id);
-        else db.run("UPDATE items SET qty = qty - ?, updated_at = datetime('now') WHERE id = ?", l.qty, l.item_id);
-        db.run('UPDATE order_items SET location = ? WHERE id = ?', l.location, l.id);
-      }
-      db.run('UPDATE orders SET stock_done = 1 WHERE id = ?', id);
-    }
-    if (o.direction === 'sale' && status === 'cancelled' && o.stock_done) {
+    if (o.direction === 'sale' && ['shipped', 'delivered'].includes(status) && !o.stock_done) takeOutOfStock(o);
+    if (o.direction === 'sale' && status === 'cancelled' && o.stock_done && receive) {
       // Put the pieces back.
       for (const l of o.items) receive?.({ ...l, item_id: undefined });
       db.run('UPDATE orders SET stock_done = 0 WHERE id = ?', id);
@@ -188,33 +192,58 @@ const BL_KIND = { PART: 'part', MINIFIG: 'minifig', SET: 'set' };
 const OUR_TO_BL = { paid: 'PAID', packed: 'PACKED', shipped: 'SHIPPED', delivered: 'COMPLETED' };
 
 /** Bring in BrickLink store orders (sales) and purchases. New orders are added, known ones updated. */
-export async function syncBrickLink() {
+let syncing = null;
+export function syncBrickLink() {
+  // One at a time, so the daily run and a sync you started never add the same order twice.
+  if (syncing) return syncing;
+  syncing = syncOrders().finally(() => { syncing = null; });
+  return syncing;
+}
+async function syncOrders() {
   const counts = { added: 0, updated: 0 };
+  const startedAt = new Date().toISOString();
+  // Anything ordered after this is a sale BrickVault hasn't counted yet, even if it already shipped.
+  const since = Date.parse(getSetting('orders_last_sync', null) || getSetting('store_last_push', null) || '');
   for (const [dir, direction] of [['in', 'sale'], ['out', 'purchase']]) {
     const list = await api.bricklinkOrders(dir);
     for (const s of list || []) {
       const ext = String(s.order_id);
-      const known = db.get("SELECT id, status FROM orders WHERE platform = 'BrickLink' AND external_id = ?", ext);
+      const known = db.get("SELECT id, status, stock_done FROM orders WHERE platform = 'BrickLink' AND external_id = ?", ext);
       let status = BL_STATUS[s.status] || 'pending';
       if (direction === 'purchase') status = status === 'shipped' ? 'shipped' : status === 'delivered' ? 'received' : status === 'cancelled' ? 'cancelled' : 'ordered';
       if (known) {
         // Keep later progress made in BrickVault (for example after you pressed Shipped).
+        // An order you cancelled here stays cancelled.
         const steps = direction === 'purchase' ? PURCHASE_STEPS : SALE_STEPS;
-        if (steps.indexOf(status) > steps.indexOf(known.status) || status === 'cancelled') db.run("UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ?", status, known.id);
+        if (known.status !== 'cancelled' && (steps.indexOf(status) > steps.indexOf(known.status) || status === 'cancelled')) {
+          db.transaction(() => {
+            // Shipped on BrickLink: its pieces leave the inventory, as when you press Shipped here.
+            if (direction === 'sale' && ['shipped', 'delivered'].includes(status) && !known.stock_done) takeOutOfStock(getOrder(known.id));
+            const col = { shipped: 'shipped_at', delivered: 'delivered_at', received: 'delivered_at' }[status];
+            const today = new Date().toISOString().slice(0, 10);
+            db.run(`UPDATE orders SET status = ?, ${col ? `${col} = COALESCE(${col}, '${today}'),` : ''} updated_at = datetime('now') WHERE id = ?`, status, known.id);
+          });
+        }
         counts.updated++;
         continue;
       }
       const { order, items } = await api.bricklinkOrder(ext);
       const addr = order.shipping?.address || {};
+      const shipped = direction === 'sale' && ['shipped', 'delivered'].includes(status);
+      const alreadyShipped = shipped && !(Date.parse(s.date_ordered || '') > since);
       const lines = items.map((it) => {
         const kind = BL_KIND[it.item?.type] || 'part';
         const condition = it.new_or_used === 'N' ? 'new' : 'used';
         const color = it.color_id ?? null;
-        const own = direction === 'sale' ? db.get(`SELECT id FROM items WHERE kind = ? AND lower(item_no) = lower(?) AND COALESCE(color_id,-1) = COALESCE(?,-1)
+        // Already shipped before BrickVault saw it: BrickLink's lots are already down by these pieces,
+        // so the lines aren't linked to your inventory (nothing held back, nothing taken out twice).
+        const own = direction === 'sale' && !alreadyShipped ? db.get(`SELECT id FROM items WHERE kind = ? AND lower(item_no) = lower(?) AND COALESCE(color_id,-1) = COALESCE(?,-1)
           AND (condition = ? OR (? = 'used' AND condition <> 'new')) AND damaged = 0 ORDER BY qty DESC LIMIT 1`, kind, it.item?.no, color, condition, condition) : null;
         return { item_id: own?.id ?? null, kind, item_no: it.item?.no, name: it.item?.name, color_id: color, color_name: it.color_name || colorById(color)?.name || null, condition, qty: it.quantity, unit_price: Number(it.unit_price_final ?? it.unit_price) || 0 };
       });
-      createOrder({
+      // Another sync may have added it while this one waited for BrickLink.
+      if (db.get("SELECT 1 FROM orders WHERE platform = 'BrickLink' AND external_id = ?", ext)) continue;
+      const made = createOrder({
         direction, platform: 'BrickLink', order_no: ext, external_id: ext, status,
         name: direction === 'sale' ? (addr.name?.full || s.buyer_name) : s.seller_name,
         address: direction === 'sale' ? [addr.name?.full, addr.full].filter(Boolean).join('\n') : null,
@@ -224,9 +253,12 @@ export async function syncBrickLink() {
         shipping_cost: Number(order.cost?.shipping) || null, total: Number(order.cost?.grand_total) || null,
         items: lines,
       });
+      if (shipped && !alreadyShipped) db.transaction(() => takeOutOfStock(getOrder(made.id)));
+      if (alreadyShipped) db.run('UPDATE orders SET stock_done = 1 WHERE id = ?', made.id);
       counts.added++;
     }
   }
+  setSetting('orders_last_sync', startedAt);
   return counts;
 }
 

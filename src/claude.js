@@ -20,8 +20,9 @@ function client() {
   return new Anthropic({ apiKey });
 }
 
-const model = () => getSetting('claude_model', DEFAULT_MODEL);
-const effort = () => getSetting('claude_effort', 'medium');
+// An empty Settings field means the default.
+const model = () => getSetting('claude_model') || DEFAULT_MODEL;
+const effort = () => getSetting('claude_effort') || 'medium';
 
 // Server-side refusal fallback (beta) so a declined request is retried on a fallback model.
 const BASE = () => ({
@@ -35,7 +36,7 @@ const SYSTEM = `You are the assistant inside BrickVault, a desktop app for manag
 
 Use the tools to look things up instead of guessing — the inventory, storage map and organization rules live in the app's database. When someone asks where something is or where to put something, answer with the full storage path (e.g. "Cabinet A › Drawer 3"). When you change data (tagging damage, moving items), say exactly what you changed.
 
-Be concise and practical. Prices are estimates from BrickEconomy / BrickLink price guide data; say so when it matters. If a question needs data the app doesn't have (e.g. no price key configured), say what's missing and where to add it (Settings).`;
+Be concise and practical. Prices are estimates from BrickLink price guide data; say so when it matters. If a question needs data the app doesn't have (e.g. BrickLink isn't connected, so there are no prices), say what's missing and where to add it (Settings).`;
 
 const TOOLS = [
   {
@@ -126,7 +127,7 @@ const TOOLS = [
   },
   {
     name: 'lookup_value',
-    description: 'Fetch the current market value (new and used) of a set, minifig or part from BrickEconomy / BrickLink.',
+    description: 'Fetch the current market value (new and used) of a set, minifig or part from the BrickLink price guide (needs BrickLink connected in Settings).',
     input_schema: {
       type: 'object',
       properties: { kind: { type: 'string', enum: ['part', 'set', 'minifig'] }, item_no: { type: 'string' }, color_id: { type: 'integer' } },
@@ -225,6 +226,7 @@ export async function chat(conversationId, userText) {
   const c = client();
   const id = conversationId && conversations.has(conversationId) ? conversationId : crypto.randomUUID();
   const messages = conversations.get(id) || [];
+  const start = messages.length;
   messages.push({ role: 'user', content: userText });
   const actions = [];
 
@@ -240,7 +242,7 @@ export async function chat(conversationId, userText) {
         messages,
       });
     } catch (e) {
-      messages.pop(); // keep history valid for a retry
+      messages.length = start; // drop this whole exchange (including tool turns) so the history stays valid for a retry
       throw friendlyError(e);
     }
     messages.push({ role: 'assistant', content: response.content });
@@ -308,9 +310,17 @@ export async function analyzePhoto(buffer, mimetype, hint = '') {
       }],
     });
     if (response.stop_reason === 'refusal') throw Object.assign(new Error('Claude declined to analyze this image.'), { status: 422 });
-    const text = response.content.find((b) => b.type === 'text')?.text;
-    return JSON.parse(text);
+    return parseJson(response, 'analyze the photo');
   } catch (e) { throw friendlyError(e); }
+}
+
+// The JSON answer of a structured-output request, or a clear error if it was cut off or empty.
+function parseJson(response, what) {
+  const text = response.content.find((b) => b.type === 'text')?.text;
+  try { return JSON.parse(text); } catch {
+    const why = response.stop_reason === 'max_tokens' ? 'the answer was too long and got cut off' : 'the answer was not readable';
+    throw Object.assign(new Error(`Claude couldn't ${what}: ${why}. Try again.`), { status: 502 });
+  }
 }
 
 function friendlyError(e) {
@@ -371,7 +381,8 @@ How the plan works:
 "summary": 1-2 plain sentences on the plan and why it fits their collection. "storage": what storage it needs. "tips": up to 4 short practical tips.` }],
     });
     if (response.stop_reason === 'refusal') throw Object.assign(new Error('Claude declined to design a plan.'), { status: 422 });
-    const plan = JSON.parse(response.content.find((b) => b.type === 'text')?.text || '{}');
+    const plan = parseJson(response, 'design a plan');
+    if (!Array.isArray(plan.groups)) plan.groups = [];
     return { ...plan, preview: previewPlan(plan), designed_at: new Date().toISOString() };
   } catch (e) { throw friendlyError(e); }
 }

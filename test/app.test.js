@@ -119,13 +119,14 @@ test('exports', async () => {
 });
 
 test('settings hide secrets', async () => {
-  await call('/settings', 'PUT', { rebrickable_key: 'abcdef123456' });
+  await call('/settings', 'PUT', { bricklink_token_secret: 'abcdef123456' });
   const s = await call('/settings');
-  assert.equal(s.rebrickable_key, '••••3456');
-  await call('/settings', 'PUT', { rebrickable_key: '••••3456' }); // unchanged mask is ignored
+  assert.equal(s.bricklink_token_secret, '••••3456');
+  await call('/settings', 'PUT', { bricklink_token_secret: '••••3456' }); // unchanged mask is ignored
+  assert.equal((await call('/settings')).bricklink_token_secret, '••••3456');
   const meta = await call('/meta');
-  assert.equal(meta.keys.rebrickable, true);
-  await call('/settings', 'PUT', { rebrickable_key: '' });
+  assert.equal(meta.keys.rebrickable, undefined);
+  await call('/settings', 'PUT', { bricklink_token_secret: '' });
 });
 
 test('Claude chat runs tools against the inventory', async () => {

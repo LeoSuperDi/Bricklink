@@ -68,7 +68,6 @@ function buildMenu() {
       role: 'help',
       submenu: [
         { label: 'Brickognize', click: () => shell.openExternal('https://brickognize.com') },
-        { label: 'Get a Rebrickable API key', click: () => shell.openExternal('https://rebrickable.com/api/') },
         { label: 'Get a BrickLink API key', click: () => shell.openExternal('https://www.bricklink.com/v2/api/register_consumer.page') },
         { label: 'Get an Anthropic API key', click: () => shell.openExternal('https://console.anthropic.com/') },
       ],

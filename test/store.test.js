@@ -15,6 +15,8 @@ let nextLot = 500;
 const known = { 3001: [5, 11, 1], 3023: [11, 86] };
 const market = {}; // "TYPE/no/color/cond/guide" -> { prices: [[qty, price]...] }
 const puts = [];
+const blOrders = [];
+let ordersDown = false;
 let dropNextCreate = false;
 let rejectNumericQty = false;
 const setMarket = (type, no, color, cond, guide, prices) => { market[[type, no, color, cond, guide].join('/')] = prices; };
@@ -49,7 +51,9 @@ before(async () => {
         const color = u.searchParams.get('color_id');
         return ok(guide(m[1], decodeURIComponent(m[2]), color == null ? -1 : Number(color), u.searchParams.get('new_or_used'), u.searchParams.get('guide_type')));
       }
-      if (p === '/orders') return ok([]);
+      if (p === '/orders') return ordersDown ? bad(500, 'INTERNAL_SERVER_ERROR') : ok(u.searchParams.get('direction') === 'in' ? blOrders : []);
+      if ((m = /^\/orders\/(\d+)$/.exec(p))) return ok(blOrders.find((o) => o.order_id === Number(m[1])));
+      if ((m = /^\/orders\/(\d+)\/items$/.exec(p))) return ok([blOrders.find((o) => o.order_id === Number(m[1])).lines]);
       if (p === '/inventories' && req.method === 'GET') return ok([...lots.values()]);
       if (p === '/inventories' && req.method === 'POST') {
         const lot = { ...JSON.parse(body), inventory_id: nextLot++ };
@@ -274,4 +278,58 @@ test('API calls are counted against the daily budget', async () => {
   const s = await call('/store');
   assert.ok(s.summary.calls_today > 10);
   assert.equal(s.summary.calls_left, 4500 - s.summary.calls_today);
+});
+
+// ---------------------------------------------------------------- automatic sync
+const lotOf = (itemId) => [...lots.values()].find((l) => l.remarks?.includes(`BV#${itemId}`) );
+const sell = (order_id, lot, qty, status) => {
+  lot.quantity -= qty; if (!lot.quantity) lots.delete(lot.inventory_id);
+  blOrders.push({ order_id, status, date_ordered: new Date(Date.now() + 1000).toISOString(), buyer_name: 'Ana', cost: {}, shipping: {},
+    lines: [{ item: { ...lot.item, name: 'x' }, color_id: lot.color_id, new_or_used: lot.new_or_used, quantity: qty, unit_price: '0.10' }] });
+};
+
+test('automatic sync sends changes and counts BrickLink sales, even ones already shipped', async () => {
+  setMarket('PART', '3020', 2, 'U', 'sold', [[5, 0.10], [5, 0.10], [5, 0.10]]);
+  const it = await add({ item_no: '3020', color_id: 2, qty: 40, condition: 'used' });
+  assert.match(it.image_url, /\/PN\/2\/3020\.png$/, 'its picture is in its own color');
+  await call('/store/list', 'POST', { item_ids: [it.id], price_mode: 'manual', manual_price: 0.1 });
+  await call('/sync', 'POST');
+  assert.equal(lotOf(it.id).quantity, 40);
+  sell(901, lotOf(it.id), 4, 'PAID');
+  sell(902, lotOf(it.id), 6, 'SHIPPED');
+  await call('/sync', 'POST');
+  assert.equal(lotOf(it.id).quantity, 30, 'sold pieces are not put back up for sale');
+  assert.equal((await call('/items/' + it.id)).qty, 34, 'the shipped 6 left the inventory, the 4 to ship are still here');
+  await call('/sync', 'POST');
+  assert.equal(lotOf(it.id).quantity, 30);
+});
+
+test('automatic sync sends nothing when orders can’t be read', async () => {
+  const it = (await call('/items?q=3020')).find((i) => i.color_id === 2);
+  await call('/items/' + it.id, 'PUT', { qty: 50 });
+  ordersDown = true;
+  await assert.rejects(call('/sync', 'POST'));
+  assert.equal(lotOf(it.id).quantity, 30);
+  assert.ok((await call('/sync')).error);
+  ordersDown = false;
+  assert.equal((await call('/sync', 'POST')).error, null);
+  assert.equal(lotOf(it.id).quantity, 46);
+});
+
+test('a piece that’s gone here is taken down on BrickLink, but many at once wait for you', async () => {
+  const it = (await call('/items?q=3020')).find((i) => i.color_id === 2);
+  await call('/items/' + it.id, 'DELETE');
+  await call('/sync', 'POST');
+  assert.equal(lotOf(it.id), undefined);
+  const ids = [];
+  for (let n = 0; n < 8; n++) ids.push((await add({ kind: 'minifig', item_no: 'cty000' + (n + 1), qty: 1 })).id);
+  await call('/store/list', 'POST', { item_ids: ids, price_mode: 'manual', manual_price: 5 });
+  await call('/sync', 'POST');
+  assert.ok(ids.every(lotOf));
+  for (const id of ids) await call('/items/' + id, 'DELETE');
+  assert.match((await call('/sync', 'POST')).review, /8 lots would be removed/);
+  assert.ok(ids.every(lotOf), 'still for sale until you check');
+  await call('/store/push', 'POST', {});
+  assert.ok(!ids.some(lotOf));
+  assert.equal((await call('/sync')).review, null);
 });

@@ -34,7 +34,8 @@ export const STORE_DEFAULTS = {
   jump_kinds: ['minifig'],
   max_drop_pct: 50, // a new price this much lower than the current one waits for you to confirm
   auto_refresh: true, // refresh prices once a day while the app is open
-  auto_push: true, // send changes to BrickLink after the daily refresh (only after your first sync)
+  auto_sync: true, // orders and store changes in both directions every few minutes (src/autosync.js)
+  auto_push: true, // send changes to BrickLink without asking (only after your first sync)
   daily_budget: 4500, // BrickLink allows 5,000 API calls a day
 };
 
@@ -252,7 +253,7 @@ export function updateListing(id, b) {
   if (b.active !== undefined) db.run('UPDATE listings SET active = ? WHERE id = ?', b.active ? 1 : 0, id);
   if (b.keep_qty !== undefined) db.run('UPDATE listings SET keep_qty = ? WHERE id = ?', Math.max(0, parseInt(b.keep_qty, 10) || 0), id);
   if (b.price_mode !== undefined) db.run('UPDATE listings SET price_mode = ?, hold = NULL WHERE id = ?', b.price_mode === 'manual' ? 'manual' : 'auto', id);
-  if (b.manual_price !== undefined) db.run("UPDATE listings SET manual_price = ?, price_mode = 'manual', hold = NULL WHERE id = ?", b.manual_price === '' || b.manual_price == null ? null : Math.max(0, Number(b.manual_price)), id);
+  if (b.manual_price !== undefined) db.run("UPDATE listings SET manual_price = ?, price_mode = 'manual', hold = NULL WHERE id = ?", b.manual_price === '' || b.manual_price == null || !Number.isFinite(Number(b.manual_price)) ? null : Math.max(0, Number(b.manual_price)), id);
   return reprice(id);
 }
 
@@ -270,8 +271,14 @@ export function resolveHold(id, action) {
       return listing(id);
     }
   } else {
-    // keep the current price
-    if (l.price != null) db.run("UPDATE listings SET price_mode = 'manual', manual_price = ? WHERE id = ?", l.price, id);
+    // Keep the current price. It already has the condition, damage and sale discounts in it, so the
+    // price you set is the one before them; otherwise they'd be taken off a second time.
+    if (l.price != null) {
+      const item = itemRow(l.item_id);
+      const one = priceFor(item, { price_mode: 'manual', manual_price: 1 }, null);
+      const factor = one.steps.filter(([label]) => label !== 'Lowest price').at(-1)?.[1] || 1;
+      db.run("UPDATE listings SET price_mode = 'manual', manual_price = ? WHERE id = ?", Math.round((l.price / factor) * 10000) / 10000, id);
+    }
     db.run('UPDATE listings SET hold = NULL, flag = NULL WHERE id = ?', id);
   }
   reprice(id);
@@ -334,7 +341,9 @@ export function refreshPrices(opts = {}) {
       if (!item) continue;
       const k = [item.kind, item.item_no, colorKey(item), blCond(item)].join('|');
       const watched = s.jump_kinds.includes(item.kind);
-      if (api.bricklinkCallsLeft() < (watched ? 3 : 2)) { out.stopped = 'Stopped at today’s BrickLink API budget. The rest is refreshed tomorrow.'; break; }
+      // Leave some of the day's calls for orders and changes.
+      const keep = s.auto_sync ? Math.min(700, Math.round(s.daily_budget * 0.15)) : 0;
+      if (api.bricklinkCallsLeft() < keep + (watched ? 3 : 2)) { out.stopped = 'Stopped at today’s BrickLink API budget. The rest is refreshed tomorrow.'; break; }
       let m;
       try { m = await marketPrice(item, { stock: watched, force: opts.force && !done.has(k) }); } catch (e) { out.errors.push(`${item.item_no}: ${e.message}`); if (e.status === 429) { out.stopped = e.message; break; } continue; }
       done.add(k);
@@ -406,8 +415,13 @@ const itemLotKey = (item) => lotKey(api.bricklinkItemType(item.kind), api.brickl
  * "BV#<id>" note in its private remarks, then by the same item, color and condition.
  * Returns the lots that are only on BrickLink.
  */
-export async function pullStore() {
+export async function pullStore({ guard = false } = {}) {
   const lots = await api.bricklinkInventories();
+  // An answer without a list isn't an empty store: unlinking everything would make every lot twice.
+  if (!Array.isArray(lots)) throw Object.assign(new Error('BrickLink didn’t send your store’s lots. Try again in a few minutes.'), { status: 502 });
+  if (guard && !lots.length && db.get('SELECT COUNT(*) n FROM listings WHERE bl_inventory_id IS NOT NULL').n > 5) {
+    throw Object.assign(new Error('BrickLink says your store is empty. Check it before anything is sent.'), { review: true, status: 409 });
+  }
   const now = new Date().toISOString();
   const listings = db.all('SELECT * FROM listings');
   const byBl = new Map(listings.filter((l) => l.bl_inventory_id).map((l) => [Number(l.bl_inventory_id), l]));
@@ -442,6 +456,7 @@ export async function pullStore() {
       continue;
     }
     seen.add(id);
+    db.run('DELETE FROM orphan_lots WHERE bl_inventory_id = ?', id); // its piece is back
     db.run(`UPDATE listings SET bl_inventory_id = ?, bl_qty = ?, bl_price = ?, bl_description = ?, bl_remarks = ?, bl_sale_rate = ?, bl_pulled_at = ?,
       sync_state = CASE WHEN sync_state = 'unknown' THEN NULL ELSE sync_state END WHERE id = ?`,
     id, Number(lot.quantity) || 0, Number(lot.unit_price) || null, lot.description || '', lot.remarks || '', Number(lot.sale_rate) || 0, now, l.id);
@@ -449,8 +464,11 @@ export async function pullStore() {
   }
   // Linked lots that are gone from BrickLink (sold out or deleted there).
   for (const l of listings) {
-    if (l.bl_inventory_id && !seen.has(Number(l.bl_inventory_id))) db.run('UPDATE listings SET bl_inventory_id = NULL, bl_qty = NULL, bl_price = NULL, bl_description = NULL, bl_remarks = NULL, bl_sale_rate = NULL, bl_pulled_at = ? WHERE id = ?', now, l.id);
+    // Only if it still points at the gone lot: a listing re-linked above (by its BV# note) keeps its new lot.
+    if (l.bl_inventory_id && !seen.has(Number(l.bl_inventory_id))) db.run('UPDATE listings SET bl_inventory_id = NULL, bl_qty = NULL, bl_price = NULL, bl_description = NULL, bl_remarks = NULL, bl_sale_rate = NULL, bl_pulled_at = ? WHERE id = ? AND bl_inventory_id = ?', now, l.id, l.bl_inventory_id);
   }
+  // Lots of deleted pieces that are gone from BrickLink too need nothing more.
+  for (const o of db.all('SELECT bl_inventory_id id FROM orphan_lots')) if (!allIds.has(o.id)) db.run('DELETE FROM orphan_lots WHERE bl_inventory_id = ?', o.id);
   setSetting('store_last_pull', now);
   setSetting('store_only_on_bricklink', onlyOnBl);
   return { lots: (lots || []).length, matched: seen.size, only_on_bricklink: onlyOnBl };
@@ -460,6 +478,8 @@ export async function pullStore() {
 export function previewSync() {
   const ops = [];
   for (const l of listListings()) if (l.change) ops.push({ listing_id: l.id, item: l.item, ...l.change, want: l.want, bl: { id: l.bl_inventory_id, qty: l.bl_qty, price: l.bl_price } });
+  // Pieces you no longer have (the last one sold elsewhere, or deleted) whose lot is still for sale.
+  for (const o of db.all('SELECT * FROM orphan_lots')) ops.push({ listing_id: `lot:${o.bl_inventory_id}`, lot_id: o.bl_inventory_id, item: JSON.parse(o.item), op: 'delete', why: 'The piece is gone from your inventory', want: { qty: 0, price: null }, bl: { id: o.bl_inventory_id, qty: o.bl_qty, price: o.bl_price } });
   const count = (op) => ops.filter((o) => o.op === op).length;
   return { ops, create: count('create'), update: count('update'), delete: count('delete'), skip: count('skip'), calls_left: api.bricklinkCallsLeft(), last_pull: getSetting('store_last_pull', null), only_on_bricklink: getSetting('store_only_on_bricklink', []) };
 }
@@ -476,18 +496,29 @@ async function updateQty(id, delta, rest) {
 
 let pushing = null;
 /** Sends the changes to BrickLink, one lot at a time. Reads the store first, so nothing is based on old numbers. */
-export function pushSync({ listingIds = null, syncOrders = null } = {}) {
+export function pushSync({ listingIds = null, syncOrders = null, pulled = false } = {}) {
   if (pushing) return pushing;
   pushing = (async () => {
     const out = { created: 0, updated: 0, deleted: 0, failed: [], skipped: 0 };
     if (!hasKeys()) throw Object.assign(new Error('Add your BrickLink API keys in Settings first.'), { status: 400 });
-    // New BrickLink orders first: their pieces must not be put back up for sale.
+    // The store first, then new orders: a piece sold in between is counted as sold, never put back up for sale.
+    if (!pulled) await pullStore();
     if (syncOrders) { try { await syncOrders(); } catch (e) { out.orders_error = e.message; } }
-    await pullStore();
     const plan = previewSync().ops.filter((o) => !listingIds || listingIds.includes(o.listing_id));
     for (const o of plan) {
       if (o.op === 'skip') { out.skipped++; continue; }
       if (api.bricklinkCallsLeft() < 1) { out.stopped = 'Stopped at today’s BrickLink API budget. Run the sync again tomorrow.'; break; }
+      if (o.lot_id) {
+        try {
+          await api.bricklinkDeleteInventory(o.lot_id);
+          db.run('DELETE FROM orphan_lots WHERE bl_inventory_id = ?', o.lot_id);
+          out.deleted++;
+        } catch (e) {
+          out.failed.push({ listing_id: o.listing_id, item_no: o.item.item_no, op: o.op, error: e.message });
+          if (e.status === 429) { out.stopped = e.message; break; }
+        }
+        continue;
+      }
       const l = db.get('SELECT * FROM listings WHERE id = ?', o.listing_id);
       const item = itemRow(l.item_id);
       try {
@@ -502,7 +533,7 @@ export function pushSync({ listingIds = null, syncOrders = null } = {}) {
           let made;
           try { made = await api.bricklinkCreateInventory(lot); } catch (e) {
             // No answer at all: the lot may exist. The next sync finds it by its BV# note instead of making another.
-            if (!e.status) db.run("UPDATE listings SET sync_state = 'unknown' WHERE id = ?", l.id);
+            db.run('UPDATE listings SET sync_state = ? WHERE id = ?', e.status ? null : 'unknown', l.id);
             throw e;
           }
           db.run(`UPDATE listings SET bl_inventory_id = ?, bl_qty = ?, bl_price = ?, bl_description = ?, bl_remarks = ?, bl_sale_rate = 0, sync_state = NULL, sync_error = NULL, synced_at = datetime('now') WHERE id = ?`,
@@ -581,6 +612,6 @@ export async function dailyRun(syncOrders) {
   const last = getSetting('store_last_refresh', null);
   if (last && Date.now() - Date.parse(last) < 20 * 3600 * 1000) return null;
   const r = await refreshPrices();
-  if (s.auto_push && getSetting('store_synced_once', false)) r.sync = await pushSync({ syncOrders });
+  if (!s.auto_sync && s.auto_push && getSetting('store_synced_once', false)) r.sync = await pushSync({ syncOrders });
   return r;
 }

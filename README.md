@@ -3,7 +3,9 @@
 A Mac app for your LEGO collection. It combines:
 
 - **Scanning like Brickognize.** Drop a photo, paste one, or hold a piece up to your MacBook's webcam to identify parts, sets and minifigs.
-- **Seller dashboard.** Sales for today, yesterday and the last 7 days, a 30-day sales chart, weekly sales bars, what needs attention, and your store limits (BrickLink API calls, listings sent, storage space).
+- **Seller dashboard.** What to do next, sales for today, yesterday, the last 7 and 30 days, a 30-day chart built from bricks, and the room left in your drawers.
+- **Syncs with BrickLink by itself.** Every 10 minutes while the app is open: orders come in, your listings go out. See [Your BrickLink store](#your-bricklink-store).
+- **Quick to get around.** Command K finds any piece, drawer or page. Command 1 to 9 opens a page, `/` searches the list, the arrow keys walk through it, and Escape closes the side panel.
 - **Storage designed by Claude.** On the Sorting page, Claude looks at what you own, how many of each piece, and your drawers, and designs groups sized to fit: big groups split across drawers by color or part, small ones share. You see the pieces and drawers per group, ask for changes, then get the list of moves.
 - **Price check.** What any set, minifig or part sells for on BrickLink, and part out a set into your inventory (uses BrickLink's set contents, no other keys needed).
 - **Updates itself.** Each build is posted as a GitHub Release; the app checks for a newer one on launch and every 6 hours (or BrickVault → Check for Updates…), downloads it and restarts. Keep the app in Applications.
@@ -20,17 +22,19 @@ Everything stays on your Mac. Your API keys are encrypted with the macOS Keychai
 
 ### Option A: download a built app (no coding)
 
-1. On GitHub, open this repo, click **Actions**, then **Build macOS app**, then **Run workflow**.
-2. When the run finishes (about 10 minutes), download the installer for your Mac from the run page, under **Artifacts**:
-   - **BrickVault-Apple-Silicon** for M1, M2, M3, M4 and later. (Apple menu, About This Mac: the Chip line starts with "Apple".)
-   - **BrickVault-Intel** for Intel Macs.
-3. GitHub wraps it in a zip. Double-click the zip to get `BrickVault-….dmg`, then double-click the `.dmg`.
-4. A window opens: drag the **BrickVault** icon onto the **Applications** folder next to it. Then eject the installer (the eject button next to "Install BrickVault" in Finder's sidebar).
-5. The app isn't signed with a paid Apple Developer ID, so the first time you open it, **right-click the app, choose Open, then click Open**.
+1. On GitHub, open this repo and click **Releases** (on the right). Each build is posted there.
+2. Under the newest release, download the installer for your Mac:
+   - **BrickVault-…-arm64.dmg** for M1, M2, M3, M4 and later. (Apple menu, About This Mac: the Chip line starts with "Apple".)
+   - **BrickVault-…-x64.dmg** for Intel Macs.
+3. Double-click the `.dmg`. A window opens: drag the **BrickVault** icon onto the **Applications** folder next to it. Then eject the installer (the eject button next to "Install BrickVault" in Finder's sidebar).
+4. The app isn't signed with a paid Apple Developer ID, so the first time you open it, **right-click the app, choose Open, then click Open**.
    - If macOS says the app "is damaged", run this once in Terminal, then open the app again:
      ```
      xattr -cr /Applications/BrickVault.app
      ```
+5. From then on the app updates itself when a new build is posted.
+
+To make a new build by hand: click **Actions**, then **Build macOS app**, then **Run workflow** (about 10 minutes).
 
 ### Option B: build it yourself
 
@@ -126,13 +130,13 @@ The **Store** tab runs your BrickLink store from BrickVault. Add your four Brick
 - **Discounts are done in BrickVault**, not on BrickLink: a + or − on all auto prices, a discount per condition (Good, Fair, Poor…), the damage discount for damaged pieces, and a store sale with an end date. The result is sent to BrickLink as the lot's price, and BrickLink's own store sale is set back to 0. Each lot shows how its price was worked out.
 - **Price jumps:** minifigs (or parts and sets, if you choose) are flagged when their 6-month average rises by 20% or more, or when even the cheapest one for sale is well above what they sold for. A listed one keeps its old price, and a new one isn't put up for sale, until you choose its price. A big price drop waits for you too.
 - **Sync:** **Review changes** reads your store, then shows every lot that would be added, updated or removed before anything is sent. Changes go one lot at a time, with the quantity sent as a difference, the way BrickLink expects. Pieces in sales that haven't shipped are taken off BrickLink, and new BrickLink orders are fetched before every sync so their pieces aren't put back up for sale. Each lot carries its drawer and a "BV#" number in BrickLink's private remarks, so a sync that's cut off never makes a lot twice, and duplicate lots are pointed out.
-- **Every day** while the app is open, prices are checked and, after your first sync, changes are sent to BrickLink. BrickVault counts its BrickLink API calls and stops before the daily limit (BrickLink allows 5,000 a day).
+- **Automatic sync:** check and send the first changes yourself. After that, every 10 minutes while the app is open, BrickVault reads your store, brings in new orders, and sends your changes. It stops and asks you first if a sync would remove a lot of listings (more than 5, and over a fifth of your store). The bottom of the sidebar shows how it's going. You can turn it off under **Pricing and discounts** on the Store page.
+- **Every day** while the app is open, prices are checked. BrickVault counts its BrickLink API calls and stops before the daily limit (BrickLink allows 5,000 a day).
 
 ## Other features
 
-- **Set Lookup**: value new and used, retail price, how it compares to retail, 12-month growth, retirement status, 2- and 5-year forecasts, price history, and whether you already own it.
-- **Build Check**: shows how much of a set you can build from your loose parts, and which drawer to pull each part from.
-- **Part out**: adds every part from a set to your inventory and files each one in its drawer.
+- **Price check**: what a set, minifig or part sells for on BrickLink, new and used, and whether you already own it.
+- **Part out**: adds every part from a set to your inventory (using BrickLink's set contents) and files each one in its drawer.
 - **Export and import**: a full JSON backup, CSV, and BrickLink XML (works for BrickLink wanted lists and mass upload).
 
 ## Development
@@ -148,6 +152,8 @@ Code layout:
 - `src/server.js` handles the app's internal requests.
 - `src/organizer.js` is the sorting engine.
 - `src/partsdb.js` is the built-in parts catalog and the BrickLink catalog import. `scripts/build-catalog.mjs` rebuilds `assets/catalog/catalog.json.gz`.
-- `src/integrations.js` talks to Brickognize, Rebrickable, BrickEconomy and BrickLink.
+- `src/integrations.js` talks to Brickognize and BrickLink.
+- `src/store.js` runs the BrickLink store (pricing and sync), `src/orders.js` the orders, and `src/autosync.js` the automatic sync.
+- `electron/updater.js` checks GitHub Releases and updates the app.
 - `src/claude.js` handles the assistant and photo analysis.
 - `public/` is the interface.

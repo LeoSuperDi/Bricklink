@@ -111,6 +111,26 @@ test('reorganize plan keeps groups where most of them already are', async () => 
   assert.equal(after.moves.length, 0, 'applying the plan leaves nothing to move');
 });
 
+test('the side list says how full each cabinet is and adds everything up', async () => {
+  const [side, units, items] = await Promise.all([call('/side'), call('/storage'), call('/items')]);
+  const cab = side.cabinets.find((c) => c.id !== 'loose');
+  const inside = units.filter((u) => u.parent_id === cab.id);
+  assert.equal(cab.pieces, inside.reduce((a, u) => a + u.pieces, 0));
+  assert.equal(cab.capacity, inside.every((u) => u.capacity) ? inside.reduce((a, u) => a + u.capacity, 0) : 0);
+  assert.equal(side.total.lots, items.length);
+  assert.equal(side.total.pieces, items.reduce((a, i) => a + i.qty, 0));
+});
+
+test('a part keeps a separate price line for each color', async () => {
+  const { db } = await import('../src/db.js');
+  const add = (color, used) => db.run('INSERT INTO price_history(kind, item_no, color_id, value_used) VALUES(?,?,?,?)', 'part', '99999', color, used);
+  add(5, 0.1); add(11, 0.9);
+  const { item } = await call('/items', 'POST', { kind: 'part', item_no: '99999', name: 'Test part', color_id: 5, color_name: 'Red', qty: 1 });
+  assert.deepEqual((await call('/items/' + item.id)).history.map((h) => h.value_used), [0.1]);
+  await call('/items/' + item.id, 'DELETE');
+  db.run("DELETE FROM price_history WHERE item_no = '99999'");
+});
+
 test('exports', async () => {
   const xml = await (await fetch(base + '/export/bricklink.xml')).text();
   assert.match(xml, /<ITEMID>10305-1<\/ITEMID>/);

@@ -131,7 +131,8 @@ CREATE TABLE IF NOT EXISTS price_history (
   date TEXT NOT NULL DEFAULT (date('now')),
   value_new REAL,
   value_used REAL,
-  source TEXT
+  source TEXT,
+  color_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_ph ON price_history(kind, item_no, date);
 
@@ -264,6 +265,11 @@ function openRaw(bytes) {
   const cols = (t) => (raw.exec(`PRAGMA table_info(${t})`)[0]?.values || []).map((r) => r[1]);
   if (!cols('storage_units').includes('strategy')) raw.run('ALTER TABLE storage_units ADD COLUMN strategy TEXT');
   if (!cols('items').includes('photo')) raw.run('ALTER TABLE items ADD COLUMN photo TEXT');
+  if (!cols('price_history').includes('color_id')) {
+    // Older prices didn't say which color they were for. Where you only have the part in one color, it was that one.
+    raw.run('ALTER TABLE price_history ADD COLUMN color_id INTEGER');
+    raw.run("UPDATE price_history SET color_id = (SELECT MIN(color_id) FROM items i WHERE i.kind = 'part' AND i.item_no = price_history.item_no) WHERE kind = 'part' AND (SELECT COUNT(DISTINCT color_id) FROM items i WHERE i.kind = 'part' AND i.item_no = price_history.item_no) = 1");
+  }
   for (const [c, t] of [['six_avg', 'REAL'], ['recent_avg', 'REAL'], ['recent_sales', 'INTEGER'], ['used_recent', 'INTEGER']]) {
     if (!cols('market_prices').includes(c)) raw.run(`ALTER TABLE market_prices ADD COLUMN ${c} ${t}`);
   }

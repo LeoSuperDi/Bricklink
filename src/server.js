@@ -129,12 +129,18 @@ function getItem(id) {
   return i;
 }
 
+/** What it was worth over time. A part has its own prices in each color. */
+function priceHistory(kind, no, color) {
+  const c = color == null || color === '' ? null : Number(color);
+  return db.all("SELECT date, value_new, value_used, source FROM price_history WHERE kind = ? AND item_no = ? AND (kind <> 'part' OR color_id IS ?) ORDER BY date", kind, no, c);
+}
+
 async function refreshValue(item) {
   const v = await api.lookupValue(item);
   const unit = api.unitValue(item, v);
   db.run("UPDATE items SET current_value=?, value_source=?, value_updated_at=datetime('now') WHERE id=?", unit, v.source, item.id);
-  db.run('INSERT INTO price_history(kind, item_no, value_new, value_used, source) VALUES(?,?,?,?,?)',
-    item.kind, item.item_no, v.value_new, v.value_used, v.source);
+  db.run('INSERT INTO price_history(kind, item_no, color_id, value_new, value_used, source) VALUES(?,?,?,?,?,?)',
+    item.kind, item.item_no, item.color_id ?? null, v.value_new, v.value_used, v.source);
   return { ...v, unit_value: unit };
 }
 
@@ -276,7 +282,7 @@ export function createApp({ token = null } = {}) {
     out.year = s.bricklink?.year || local?.year || null;
     out.category = kind === 'part' ? (local?.category || inferCategory(out.name)) : null;
     if (kind !== 'part' && local?.image_url && local.source !== 'BrickLink') out.image_url = local.image_url;
-    out.history = db.all('SELECT date, value_new, value_used, source FROM price_history WHERE kind=? AND item_no=? ORDER BY date', kind, no);
+    out.history = priceHistory(kind, no, req.query.color_id);
     out.owned = db.all('SELECT * FROM items WHERE kind=? AND lower(item_no)=lower(?)', kind, no).map(hydrate).map((i) => ({ ...i, location: i.storage_id ? unitPath(i.storage_id) : null }));
     res.json(out);
   }));
@@ -491,7 +497,7 @@ export function createApp({ token = null } = {}) {
   app.get('/api/items/:id', (req, res) => {
     const i = getItem(req.params.id);
     if (!i) return res.status(404).json({ error: 'Not found' });
-    i.history = db.all('SELECT date, value_new, value_used, source FROM price_history WHERE kind=? AND item_no=? ORDER BY date', i.kind, i.item_no);
+    i.history = priceHistory(i.kind, i.item_no, i.color_id);
     res.json(i);
   });
 
@@ -543,6 +549,20 @@ export function createApp({ token = null } = {}) {
 
   // ---------- storage ----------
   app.get('/api/storage', (req, res) => res.json(storageTree()));
+
+  // The side list: cabinets with how full they are, and the totals.
+  app.get('/api/side', (req, res) => {
+    const units = db.all(`SELECT id, name, parent_id, COALESCE(capacity, 0) capacity, (SELECT COALESCE(SUM(qty), 0) FROM items i WHERE i.storage_id = u.id) pieces FROM storage_units u ORDER BY sort_order, id`);
+    const inside = (id) => units.filter((u) => u.parent_id === id);
+    const leaves = (u) => { const kids = inside(u.id); return kids.length ? kids.flatMap(leaves) : [u]; };
+    const add = (list) => ({ pieces: list.reduce((a, u) => a + u.pieces, 0), capacity: list.every((u) => u.capacity) ? list.reduce((a, u) => a + u.capacity, 0) : 0 });
+    const roots = units.filter((u) => !u.parent_id);
+    const loose = roots.filter((u) => !inside(u.id).length);
+    res.json({
+      cabinets: [...roots.filter((u) => inside(u.id).length).map((u) => ({ id: u.id, name: u.name, ...add(leaves(u)) })), ...(loose.length ? [{ id: 'loose', name: 'Bins and boxes', ...add(loose) }] : [])],
+      total: db.get('SELECT COUNT(*) lots, COALESCE(SUM(qty), 0) pieces, COALESCE(SUM(qty * COALESCE(current_value, 0)), 0) value FROM items'),
+    });
+  });
 
   app.post('/api/storage', (req, res) => {
     const b = req.body || {};

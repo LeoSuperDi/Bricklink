@@ -43,6 +43,7 @@ function createWindow() {
     minHeight: 640,
     title: 'BrickVault',
     titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 18, y: 19 }, // centered in the app's own toolbar
     backgroundColor: '#ffffff',
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });

@@ -9,24 +9,27 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <!-- The app icon's cabinet: one drawer per page, the open one pulled out. -->
+  <!-- Laid out like a file browser: places on the left, a toolbar on top, a path along the bottom. -->
   <aside id="sidebar">
-    <button type="button" id="findBtn">Find or do anything <kbd>⌘K</kbd></button>
     <nav id="nav" aria-label="Pages">
-      <a href="#/dashboard" data-view="dashboard" title="Dashboard (⌘1)">Dashboard<i class="n" hidden></i></a>
-      <a href="#/scan" data-view="scan" title="Add pieces (⌘2)">Add pieces<i class="n" hidden></i></a>
-      <a href="#/inventory" data-view="inventory" title="Inventory (⌘3)">Inventory<i class="n" hidden></i></a>
-      <a href="#/orders" data-view="orders" title="Orders (⌘4)">Orders<i class="n" hidden></i></a>
-      <a href="#/store" data-view="store" title="Store (⌘5)">Store<i class="n" hidden></i></a>
-      <a href="#/storage" data-view="storage" title="Storage (⌘6)">Storage<i class="n" hidden></i></a>
-      <a href="#/settings" data-view="settings" title="Settings (⌘7)">Settings<i class="n" hidden></i></a>
+      <a href="#/dashboard" data-view="dashboard" title="Dashboard (⌘1)"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2v12h12M5 11V8M8 11V5M11 11V7"/></svg>Dashboard<i class="n" hidden></i></a>
+      <a href="#/scan" data-view="scan" title="Add pieces (⌘2)"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg>Add pieces<i class="n" hidden></i></a>
+      <a href="#/inventory" data-view="inventory" title="Inventory (⌘3)"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5l6-3 6 3v6l-6 3-6-3zM2 5l6 3 6-3M8 8v6"/></svg>Inventory<i class="n" hidden></i></a>
+      <h2>Selling</h2>
+      <a href="#/orders" data-view="orders" title="Orders (⌘4)"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2h2l2 8h7l2-6H4M6 13h.1M11 13h.1"/></svg>Orders<i class="n" hidden></i></a>
+      <a href="#/store" data-view="store" title="Store (⌘5)"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h6l6 6-6 6-6-6zM5 5h.1"/></svg>Store<i class="n" hidden></i></a>
+      <h2>Cabinets</h2>
+      <a href="#/storage" data-view="storage" title="Storage (⌘6)"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h12v12H2zM2 6h12M2 10h12M7 4h2M7 8h2M7 12h2"/></svg>Storage<i class="n" hidden></i></a>
+      <div id="cabs"></div>
+      <a href="#/settings" data-view="settings" title="Settings (⌘7)"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h7M13 4h1M2 12h1M7 12h7M11 2.500a1.500 1.500 0 1 0 .1 0M5 10.500a1.500 1.500 0 1 0 .1 0"/></svg>Settings<i class="n" hidden></i></a>
     </nav>
-    <button type="button" id="sync" hidden></button>
   </aside>
   <main id="main">
     <div class="dragbar"></div>
     <div id="view" class="view"></div>
   </main>
+  <button type="button" id="findBtn" title="Find or do anything (⌘K)"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2a5 5 0 1 0 .1 0M11 11l3.500 3.500"/></svg><span>Find or do anything</span><kbd>⌘K</kbd></button>
+  <footer id="status"><span id="where"></span><button type="button" id="sync" hidden></button></footer>
   <div id="sheet-backdrop"></div>
   <aside id="sheet"></aside>
   <dialog id="find" aria-label="Find anything"></dialog>

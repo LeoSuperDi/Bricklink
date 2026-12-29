@@ -26,10 +26,10 @@ Everything stays on your Mac. Your keys are encrypted with the macOS Keychain, a
 |---|---|
 | **Dashboard** | *Today*: what to do next, sales and drawer space. *Ask Claude*: questions about your collection. |
 | **Add pieces** | Photos, webcam or numbers, in one list. |
-| **Inventory** | Everything you own, with filters. |
+| **Inventory** | Everything you own, with filters. Click a column title to sort. |
 | **Orders** | *Sales*, *Purchases* and *Fees*. |
 | **Store** | *For sale*: your BrickLink store. *Price check*: what anything sells for. |
-| **Storage** | *Drawers*: what's in each one. *Set up*: tell Claude how you want it, or pick a style yourself. *Stickers*: labels to print. |
+| **Storage** | *Drawers*: what's in each one. *Set up*: tell Claude how you want it, or pick a style yourself. *Stickers*: labels to print. Your cabinets are listed underneath, with how full each one is. |
 | **Settings** | *Accounts*, *Selling*, *Pieces*, *Files and backups*, *Security* and *Advanced*. |
 
 ### Commands
@@ -168,7 +168,7 @@ The **Store** page runs your BrickLink store from BrickVault. The first time, it
 - **Discounts are done in BrickVault**, not on BrickLink. They're all under **Prices and discounts**: a + or − on all auto prices, a discount per condition (Good, Fair, Poor…), the damage discount for damaged pieces, and a store sale with an end date. The result is sent to BrickLink as the lot's price, and BrickLink's own store sale is set back to 0. Each lot shows how its price was worked out.
 - **Price jumps:** minifigs (or parts and sets, if you choose) are flagged when their 6-month average rises by 20% or more, or when even the cheapest one for sale is well above what they sold for. A listed one keeps its old price, and a new one isn't put up for sale, until you choose its price. A big price drop waits for you too.
 - **Sync:** **Check and send** reads your store, then shows every lot that would be added, updated or removed before anything is sent. Changes go one lot at a time, with the quantity sent as a difference, the way BrickLink expects. Pieces in sales that haven't shipped are taken off BrickLink, and new BrickLink orders are fetched before every sync so their pieces aren't put back up for sale. Each lot carries its drawer and a "BV#" number in BrickLink's private remarks, so a sync that's cut off never makes a lot twice, and duplicate lots are pointed out.
-- **Automatic sync:** check and send the first changes yourself. After that, every 10 minutes while the app is open, BrickVault reads your store, brings in new orders, and sends your changes. It stops and asks you first if a sync would remove a lot of listings (more than 5, and over a fifth of your store). The bottom of the sidebar shows how it's going. You can turn it off under **Prices and discounts › More options** on the Store page.
+- **Automatic sync:** check and send the first changes yourself. After that, every 10 minutes while the app is open, BrickVault reads your store, brings in new orders, and sends your changes. It stops and asks you first if a sync would remove a lot of listings (more than 5, and over a fifth of your store). The bottom right corner of the window shows how it's going. You can turn it off under **Prices and discounts › More options** on the Store page.
 - **Every day** while the app is open, prices are checked. BrickVault counts its BrickLink lookups and stops before the daily limit (BrickLink allows 5,000 a day; you can lower it in Settings › Advanced).
 
 ## Other features

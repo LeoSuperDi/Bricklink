@@ -176,12 +176,14 @@ function lineChart(series, { height = 220 } = {}) {
   wrap.append(svg, h('div', { class: 'legend' }, series.map((s) => h('span', {}, h('i', { style: { background: s.color } }), s.name))));
   return wrap;
 }
-const VALUE = '#0055bf', PAID = '#a0a5a9';
+const VALUE = 'var(--accent)', PAID = 'var(--gray)';
 
-function viewHead(title, sub, ...actions) {
-  return h('div', { class: 'view-head' }, h('div', {}, h('h1', {}, title), sub ? h('p', {}, sub) : null), actions.filter(Boolean).length ? h('div', { class: 'row' }, actions) : null);
+// The toolbar: the page's name, its tabs, then its buttons.
+function viewHead(title, ...kids) {
+  const all = kids.filter(Boolean); const parts = all.filter((k) => k.classList.contains('tabs')); const rest = all.filter((k) => !parts.includes(k));
+  return h('div', { class: 'view-head' }, h('h1', {}, title), parts, rest.length ? h('div', { class: 'row' }, rest) : null);
 }
-// Pages that belong together share one drawer in the sidebar and sit side by side as tabs.
+// Pages that belong together share one place in the sidebar and sit side by side as tabs.
 const TABS = {
   dashboard: [['dashboard', 'Today'], ['claude', 'Ask Claude']],
   orders: [['orders', 'Sales'], ['purchases', 'Purchases'], ['fees', 'Fees']],
@@ -212,7 +214,7 @@ function openSheet(content) {
   // Most sheets are ready in a blink: only show "Loading" when one really takes a moment.
   if (content.querySelector?.(':scope > .spinner')) sheetWait = setTimeout(show, 200); else show();
 }
-function closeSheet() { clearTimeout(sheetWait); sheetItem = null; document.body.classList.remove('sheet-open'); $('tr.sel')?.classList.remove('sel'); }
+function closeSheet() { clearTimeout(sheetWait); sheetItem = null; document.body.classList.remove('sheet-open'); $('tr.sel')?.classList.remove('sel'); $('#where').textContent = pageSays; }
 // A sheet that couldn't load closes instead of spinning forever; the error still shows.
 const sheetFailed = (e) => { closeSheet(); throw e; };
 $('#sheet-backdrop').addEventListener('click', closeSheet);
@@ -391,7 +393,7 @@ views.dashboard = async (root) => {
     ['Sell on BrickLink', 'Connect your account, and your pieces and orders stay up to date by themselves.', !!sm?.synced_once, '#/store', 'Connect BrickLink']];
   const next = steps.findIndex(([, , done]) => !done);
   const starting = next === 0 || next === 1;
-  root.append(viewHead('Dashboard', null, starting ? null : h('a', { class: 'btn primary', href: '#/scan' }, 'Add pieces')), tabs('dashboard'));
+  root.append(viewHead('Dashboard', tabs('dashboard'), starting ? null : h('a', { class: 'btn primary', href: '#/scan' }, 'Add pieces')));
   if (starting) root.append(section('Start here', h('div', { class: 'guide-steps' }, steps.map(([title, text, done, href, label], i) => h('div', { class: 'step guide' + (i === next ? ' now' : '') },
     h('div', { class: 'step-n' + (i > next ? ' dim' : '') }, i + 1),
     h('div', { class: 'step-body' }, h('h2', {}, title, done ? h('span', { class: 'chip ok' }, 'Done') : null), done ? null : [h('p', { class: 'muted', style: { margin: '0 0 12px' } }, text),
@@ -542,7 +544,7 @@ function drawRow(e) {
           : [h('div', { class: 'itemno' }, 'No match'), h('div', { class: 'sub2' }, e.error || 'Try another photo, or type its number.')],
         it && !e.looking && e.usual && e.matches.some((c) => c.item_no === it.item_no) ? (it.item_no === e.usual ? h('span', { class: 'chip most' }, 'Most listed version')
           : h('button', { type: 'button', class: 'chip most', onclick: () => { if (e.panel !== 'match') openPanel(e, 'match'); } }, `Most sellers list ${e.usual} instead`)) : null,
-        it && e.error ? h('div', { class: 'sub2', style: { color: 'var(--red)' } }, e.error) : null),
+        it && e.error ? h('div', { class: 'sub2', style: { background: 'var(--red-soft)' } }, e.error) : null),
       h('div', { class: 'tray-fields' }, e.looking || (it && e.panel === 'more') ? null : it ? [
         it.kind === 'part' ? h('button', { type: 'button', class: 'btn sm color' + (needsColor(e) ? ' need' : ''), 'aria-expanded': String(e.panel === 'color'), onclick: () => openPanel(e, 'color') },
           color ? h('span', { class: 'swatch', style: { background: '#' + color.hex } }) : null, color?.name || it.color_name || (e.noColor ? 'No color' : 'Pick a color')) : null,
@@ -693,7 +695,7 @@ views.scan = async (root) => {
   const list = h('div', { class: 'tray' });
   const foot = h('div', { class: 'tray-foot' });
   const away = h('div');
-  root.append(viewHead('Add pieces', 'Show it your pieces, check the list, then add them all at once.'),
+  root.append(viewHead('Add pieces'), intro('Show it your pieces, check the list, then add them all at once.'),
     h('div', { class: 'drop' }, h('b', {}, 'Drop photos here'), h('p', { class: 'small muted', style: { margin: '4px 0 14px' } }, 'As many as you like, one piece in each photo.'),
       h('div', { class: 'row', style: { justifyContent: 'center' } }, photoBtn, camBtn), fileIn),
     camBox,
@@ -716,7 +718,7 @@ views.scan = async (root) => {
   }
   renderCam();
 
-  const note = (t, bad) => found.replaceChildren(h('p', { class: 'small' + (bad ? '' : ' muted'), style: { margin: '0 0 10px', ...(bad ? { color: 'var(--red)' } : {}) } }, t));
+  const note = (t, bad) => found.replaceChildren(h('p', { class: 'small' + (bad ? '' : ' muted'), style: { margin: '0 0 10px', ...(bad ? { background: 'var(--red-soft)' } : {}) } }, t));
   function typed(c, matches = []) {
     const [e] = trayAdd([{ matches }]);
     setMatch(e, c); drawRow(e); paint();
@@ -784,8 +786,6 @@ const showOnly = (f) => { Object.assign(invState, NO_FILTERS, f); go('inventory'
 const filtered = () => Object.keys(NO_FILTERS).some((k) => invState[k]);
 views.inventory = async (root, params) => {
   if (params.get('damaged')) { Object.assign(invState, NO_FILTERS, { damaged: '1' }); history.replaceState(null, '', '#/inventory'); }
-  root.append(viewHead('Inventory', null,
-    h('a', { class: 'btn primary', href: '#/scan' }, 'Add pieces')));
   const list = h('div'); const bar = h('div', { class: 'filters' });
   let asked = 0;
   const set = (k, v) => { invState[k] = v; drawBar(); load().catch(fail); };
@@ -816,24 +816,26 @@ views.inventory = async (root, params) => {
       return;
     }
     const total = rows.reduce((a, r) => a + (r.current_value || 0) * r.qty, 0);
-    list.replaceChildren(h('p', { class: 'small muted', style: { margin: '0 0 6px' } }, `${plural(rows.length, 'lot')}, ${plural(rows.reduce((a, r) => a + r.qty, 0), 'piece')}, worth ${money(total)}`),
-      h('table', { class: 'list' },
-        h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'Qty'), h('th', {}, 'Item'), h('th', {}, 'Color'), h('th', {}, 'Condition'), h('th', {}, 'Stored in'), h('th', { class: 'num' }, 'Value'))),
+    status(`${plural(rows.length, 'lot')}, ${plural(rows.reduce((a, r) => a + r.qty, 0), 'piece')}, worth ${money(total)}`);
+    // Click a column title to sort by it, and again to go back to newest first.
+    const by = (key, label, cls = '') => { const on = invState.sort === key; return h('th', { class: cls + (on ? ' by' : ''), 'aria-sort': on ? 'other' : null }, h('button', { type: 'button', title: on ? 'Back to newest first' : `Sort by ${label.toLowerCase()}`, onclick: () => { invState.sort = on ? 'recent' : key; load().catch(fail); } }, label)); };
+    list.replaceChildren(
+      h('table', { class: 'list browse' },
+        h('thead', {}, h('tr', {}, h('th', {}, ''), by('name', 'Name'), h('th', {}, 'Color'), by('number', 'Number', 'c-no'), by('qty', 'Qty', 'num'), h('th', { class: 'c-cond' }, 'Condition'), h('th', {}, 'Stored in'), by('value', 'Value', 'num'))),
         rowsInto(h('tbody'), rows, (r) => h('tr', { class: 'click' + (sheetItem === r.id && document.body.classList.contains('sheet-open') ? ' sel' : ''), tabindex: 0, onclick: () => openItem(r.id, load), onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) openItem(r.id, load); } },
           h('td', {}, img(itemPic(r))),
+          h('td', { class: 'c-name', title: r.name || '' }, r.name || r.item_no),
+          h('td', {}, h('span', { class: 'row', style: { gap: '7px', flexWrap: 'nowrap' } }, r.color_name ? swatch(r) : null, r.color_name || kindLabel[r.kind])),
+          h('td', { class: 'c-no' }, r.item_no),
           h('td', { class: 'num qty' }, qtyStepper(r)),
-          h('td', {}, h('div', { class: 'itemno' }, r.name || r.item_no), h('div', { class: 'sub2' }, r.kind === 'part' ? r.item_no : `${kindLabel[r.kind]} ${r.item_no}`)),
-          h('td', {}, h('span', { class: 'row', style: { gap: '7px', flexWrap: 'nowrap' } }, swatch(r), r.color_name || '')),
-          h('td', {}, condText(r.condition), r.damaged ? [' ', h('span', { class: 'chip dmg', title: (r.damage_tags || []).join(', ') }, `${r.damage_severity || ''} damage`)] : null),
-          h('td', {}, r.location || h('span', { class: 'chip warn' }, 'Unsorted')),
+          h('td', { class: 'c-cond' }, condText(r.condition), r.damaged ? [' ', h('span', { class: 'chip dmg', title: (r.damage_tags || []).join(', ') }, `${r.damage_severity || ''} damage`)] : null),
+          h('td', { class: 'c-place', title: r.location || '' }, r.location ? r.location.split(' › ').map((t, i, all) => (i < all.length - 1 ? h('span', {}, `${t} › `) : t)) : h('span', { class: 'muted' }, 'No drawer yet')),
           h('td', { class: 'num' }, r.current_value != null ? money(r.current_value * r.qty) : '–')))));
   };
   let t;
-  const search = h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search by number, name, color or tag', value: invState.q, oninput: (e) => { invState.q = e.target.value; clearTimeout(t); t = setTimeout(() => { drawBar(); load().catch(fail); }, 200); } });
+  const search = h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search your pieces', title: 'Search by number, name, color or tag', value: invState.q, oninput: (e) => { invState.q = e.target.value; clearTimeout(t); t = setTimeout(() => { drawBar(); load().catch(fail); }, 200); } });
   drawBar();
-  root.append(h('div', { class: 'row number-row', style: { marginTop: 0, marginBottom: '10px' } }, search,
-    h('select', { 'aria-label': 'Sort', onchange: (e) => { invState.sort = e.target.value; load().catch(fail); } }, [['recent', 'Newest first'], ['name', 'By name'], ['number', 'By number'], ['value', 'Most valuable'], ['qty', 'Most pieces']].map(([v, l]) => h('option', { value: v, selected: invState.sort === v }, l)))), bar,
-  list);
+  root.append(viewHead('Inventory', h('a', { class: 'btn primary', href: '#/scan' }, 'Add pieces'), search), bar, list);
   await load();
 };
 
@@ -856,6 +858,7 @@ async function openItem(id, onChanged) {
   openSheet(spinner());
   const [item, storage] = await Promise.all([api('/items/' + id), loadStorage()]).catch(sheetFailed);
   if (sheetItem !== id) return; // you've already gone on to the next one
+  path([...(storage.find((u) => u.id === item.storage_id)?.path?.split(' › ') || ['No drawer yet']), [item.name || item.item_no, item.color_name].filter(Boolean).join(', ')]);
   let edited = { ...item };
   const putaway = h('div');
   const form = itemForm(item, { showStorage: true, storage, onChange: (it) => { edited = it; } });
@@ -936,9 +939,9 @@ function drawerTile(u, highlight, done) {
 }
 
 views.storage = async (root, params) => {
-  root.append(viewHead('Storage', null,
+  root.append(viewHead('Storage', tabs('storage'),
     h('button', { class: 'btn', onclick: () => unitDialog({}, render) }, 'Add a bin or box'),
-    h('button', { class: 'btn', onclick: () => cabinetDialog(render) }, 'Add a cabinet')), tabs('storage'));
+    h('button', { class: 'btn', onclick: () => cabinetDialog(render) }, 'Add a cabinet')));
   const body = h('div');
   root.append(body);
   const highlight = params.get('hl') ? Number(params.get('hl')) : null;
@@ -971,13 +974,13 @@ views.storage = async (root, params) => {
           ? h('button', { type: 'button', class: 'drawer', onclick: () => unitDialog(k, render) }, h('span', { class: 'dn' }, k.name), tape(`${kids(k.id).length} inside`, 'blank'))
           : drawerTile(k, highlight, render))));
         if (pos.every(Boolean)) grid.style.gridTemplateColumns = `repeat(${Math.max(...pos.map((m) => Number(m[2])))}, minmax(112px, 1fr))`;
-        return h('section', { class: 'cabinet' + (c.is_damaged_bin ? ' damaged' : '') },
+        return h('section', { id: `cab-${c.id}`, class: 'cabinet' + (c.is_damaged_bin ? ' damaged' : '') },
           h('div', { class: 'cabinet-head' }, h('div', { class: 'row' }, h('h2', {}, c.name), c.is_damaged_bin ? tape('Damaged area', 'dmg') : null),
             h('div', { class: 'row' }, h('span', { class: 'small muted' }, plural(ks.length, c.type === 'case' ? 'slot' : 'drawer')), h('button', { class: 'btn sm', onclick: () => unitDialog(c, render) }, 'Edit'))),
           c.is_damaged_bin ? h('p', { class: 'small muted', style: { margin: '0 0 10px' } }, 'Only damaged pieces go here, sorted into these drawers the same way as everything else.') : null,
           h('div', { class: 'cabinet-frame', style: { overflowX: 'auto' } }, grid));
       }),
-      loose.length ? h('section', { class: 'cabinet loose' }, h('div', { class: 'cabinet-head' }, h('h2', {}, 'Bins, boxes and shelves')),
+      loose.length ? h('section', { id: 'cab-loose', class: 'cabinet loose' }, h('div', { class: 'cabinet-head' }, h('h2', {}, 'Bins, boxes and shelves')),
         h('div', { class: 'cabinet-frame' }, h('div', { class: 'drawers' }, loose.map((u) => drawerTile(u, highlight, render))))) : '',
       hasDamagedArea ? '' : h('div', { class: 'callout col', style: { gap: '10px', marginTop: '8px' } },
         h('h3', { style: { margin: 0 } }, 'Keep damaged pieces apart'),
@@ -986,6 +989,7 @@ views.storage = async (root, params) => {
           h('button', { class: 'btn sm', onclick: async () => { await api('/storage', { method: 'POST', body: { name: 'Repair bin', type: 'bin', accepts: 'any', is_damaged_bin: true } }); toast('Repair bin added. Damaged pieces go there now.'); render(); } }, 'Add a repair bin'),
           h('button', { class: 'btn sm', onclick: async () => { await api('/storage/bulk', { method: 'POST', body: { name: 'Damaged parts', rows: 2, cols: 4, child_label: 'Drawer', accepts: 'any', is_damaged_bin: true } }); toast('Damaged parts cabinet added. Damaged pieces are sorted into its drawers.'); render(); } }, 'Add a damaged-parts cabinet'))));
     if (highlight) onShown(root, () => $('.drawer.hl')?.scrollIntoView({ block: 'center' }));
+    else if (params.get('cab')) onShown(root, () => document.getElementById(`cab-${params.get('cab')}`)?.scrollIntoView());
   }
   await render();
 };
@@ -1102,7 +1106,7 @@ async function unitSheet(u, done) {
 const stickerState = { sheet: 'avery5160', numbering: 'name', scope: 'all', label: true, colors: true, cabinet: true, start: 0, rename: false };
 views.stickers = async (root) => {
   const units = await loadStorage();
-  root.append(viewHead('Storage'), tabs('stickers'), intro('Number your drawers and bins, then print the stickers on a label sheet or on plain paper.'));
+  root.append(viewHead('Storage', tabs('stickers')), intro('Number your drawers and bins, then print the stickers on a label sheet or on plain paper.'));
   if (!units.length) {
     root.append(h('div', { class: 'empty' }, h('p', {}, 'Add your storage first, then come back to print stickers for it.'), h('a', { class: 'btn primary', href: '#/storage' }, 'Set up storage')));
     return;
@@ -1182,7 +1186,7 @@ const RULE_KINDS = [['', 'Anything'], ['minifig', 'A kind of minifig part'], ['c
 // What you've told Claude and the plan it came back with. Kept while you visit other pages: a plan costs money to make.
 const storagePlan = { text: '', change: '', fresh: null, busy: false, again: false, pick: null, paint: null };
 views.organize = async (root, params) => {
-  root.append(viewHead('Storage'), tabs('organize'));
+  root.append(viewHead('Storage', tabs('organize')));
   const [settings, unsorted, advice, units, saved] = await Promise.all([api('/settings'), api('/items?unsorted=1'), api('/organize/advice'), loadStorage(), api('/organize/custom')]);
   const current = settings.org_strategy || 'category';
   const rank = Object.fromEntries(advice.ranked.map((r) => [r.id, r]));
@@ -1377,7 +1381,7 @@ views.organize = async (root, params) => {
     const plan = await api('/organize/plan?strategy=' + selected);
     const isCurrent = selected === current;
     const noRoom = plan.unplaced.length ? `${plural(plan.unplaced.length, 'item')} won’t fit: add ${plural(plan.units_needed, 'more drawer')}. They need space for ${[...new Set(plan.unplaced.map((u) => u.key))].join('; ')}.` : '';
-    if (isCurrent && !plan.moves.length) return planBox.replaceChildren(noRoom ? h('p', { style: { color: 'var(--red)' } }, noRoom) : advice.stats.pieces ? h('p', { class: 'muted' }, 'Every piece is in the right drawer.') : '');
+    if (isCurrent && !plan.moves.length) return planBox.replaceChildren(noRoom ? h('p', { style: { background: 'var(--red-soft)' } }, noRoom) : advice.stats.pieces ? h('p', { class: 'muted' }, 'Every piece is in the right drawer.') : '');
     planBox.replaceChildren(section(isCurrent ? 'Pieces to move' : selected === 'custom' ? 'What to move for Claude’s plan' : `What to move to switch to “${labelOf(selected)}”`,
       actions(plan.moves.length ? h('button', { class: 'btn', onclick: () => window.print() }, 'Print the list') : null,
         h('button', { class: 'btn' + (isCurrent ? '' : ' primary'), onclick: async () => {
@@ -1391,7 +1395,7 @@ views.organize = async (root, params) => {
       plan.moves.length ? h('table', { class: 'list' }, h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'Qty'), h('th', {}, 'Piece'), h('th', {}, 'Take from'), h('th', {}, 'Put in'), h('th', {}, 'Label'))),
         h('tbody', {}, plan.moves.map((m) => h('tr', {}, h('td', {}, img(m.image_url)), h('td', { class: 'num qty' }, `${m.qty}x`), h('td', {}, h('div', { class: 'itemno' }, [m.color_name, m.name || m.item_no].filter(Boolean).join(' ')), h('div', { class: 'sub2' }, m.item_no)),
           h('td', { class: 'muted' }, m.from || 'Unsorted'), h('td', {}, h('b', {}, m.to)), h('td', {}, tape(m.key, m.key === 'Damaged' ? 'dmg' : m.key === 'Pinned' ? 'pinned' : '')))))) : null,
-      plan.unplaced.length ? h('p', { style: { color: 'var(--red)' } }, noRoom) : null));
+      plan.unplaced.length ? h('p', { style: { background: 'var(--red-soft)' } }, noRoom) : null));
   }
   storagePlan.paint();
   explain();
@@ -1406,7 +1410,7 @@ function stat(label, value, sub) {
 }
 // ---------------------------------------------------------------- set lookup
 views.lookup = async (root, params) => {
-  root.append(viewHead('Store'), tabs('lookup'), intro('What a set, minifig or part sells for on BrickLink, and how many you have.'));
+  root.append(viewHead('Store', tabs('lookup')), intro('What a set, minifig or part sells for on BrickLink, and how many you have.'));
   const kindSel = h('select', { style: { width: 'auto' }, 'aria-label': 'Type' }, h('option', { value: 'set' }, 'Set'), h('option', { value: 'minifig' }, 'Minifig'), h('option', { value: 'part' }, 'Part'));
   const q = h('input', { type: 'text', 'aria-label': 'Number', placeholder: '10305, 75192, sw0002', value: params.get('no') || '', style: { maxWidth: '320px' }, onkeydown: (e) => { if (e.key === 'Enter') run(); } });
   const out = h('div', { style: { marginTop: '28px' } });
@@ -1426,7 +1430,7 @@ views.lookup = async (root, params) => {
           h('div', { class: 'stats', style: { margin: 0 } },
             stat('New', money(valueNew)), stat('Used', money(valueUsed))),
           pg ? h('p', { class: 'small muted', style: { margin: 0 } }, `Sold on BrickLink in the last 6 months: new ${money(pg.new?.min)} to ${money(pg.new?.max)}, used ${money(pg.used?.min)} to ${money(pg.used?.max)}.`) : null,
-          r.errors.length ? h('p', { class: 'small', style: { color: 'var(--red)', margin: 0 } }, r.errors.join(' ')) : null,
+          r.errors.length ? h('p', { class: 'small', style: { background: 'var(--red-soft)', margin: 0 } }, r.errors.join(' ')) : null,
           !r.sources.bricklink && !pg && !r.errors.length ? h('p', { class: 'small muted', style: { margin: 0 } }, 'Connect BrickLink in Settings to see prices here.') : null,
           h('div', { class: 'row' },
             h('button', { class: 'btn', onclick: () => { scanState.lookUp = no; go('scan'); } }, 'Add to inventory'),
@@ -1441,7 +1445,7 @@ views.lookup = async (root, params) => {
           section('In your inventory', r.owned.length ? h('ul', { class: 'todo' }, r.owned.map((o) => h('li', {},
             h('span', {}, h('span', { class: 'qty' }, `${o.qty}x `), condText(o.condition).toLowerCase(), o.damaged ? ', damaged' : '', o.color_name ? `, ${o.color_name}` : ''), h('span', { class: 'muted' }, o.location || 'Unsorted'))))
             : h('p', { class: 'muted' }, 'You don’t own this yet.')))));
-    } catch (e) { out.replaceChildren(h('p', { style: { color: 'var(--red)' } }, e.message)); }
+    } catch (e) { out.replaceChildren(h('p', { style: { background: 'var(--red-soft)' } }, e.message)); }
   }
   if (q.value) run();
 };
@@ -1457,8 +1461,8 @@ views.purchases = (root) => orderPage(root, 'purchase');
 async function orderPage(root, direction) {
   orderMeta ||= await api('/orders/meta');
   const st = { ...orderState, direction };
-  root.append(viewHead('Orders', null, h('button', { class: 'btn primary', onclick: () => orderDialog(direction, render) }, direction === 'sale' ? 'Add a sale' : 'Add a purchase')),
-    tabs(direction === 'sale' ? 'orders' : 'purchases'));
+  root.append(viewHead('Orders', tabs(direction === 'sale' ? 'orders' : 'purchases'),
+    h('button', { class: 'btn primary', onclick: () => orderDialog(direction, render) }, direction === 'sale' ? 'Add a sale' : 'Add a purchase')));
   const fetchBtn = h('button', { class: 'btn ghost', onclick: async (e) => {
     const b = e.currentTarget; b.disabled = true; b.textContent = 'Getting orders';
     try { const r = await api('/orders/sync/bricklink', { method: 'POST' }); toast(`BrickLink: ${plural(r.added, 'new order')}, ${r.updated} checked.`); render(); } catch (er) { fail(er); }
@@ -1563,7 +1567,7 @@ async function orderSheet(id, done) {
         l.condition ? h('span', {}, condText(l.condition)) : null)),
     h('td', { class: 'where' },
       isSale ? (l.location ? h('b', {}, l.location) : h('span', { class: 'chip warn' }, l.item_id ? 'Unsorted' : 'Not in inventory')) : null,
-      isSale && l.in_stock != null && l.in_stock < l.qty && !o.stock_done ? h('div', { class: 'sub2', style: { color: 'var(--red)' } }, `Only ${l.in_stock} in stock`) : null,
+      isSale && l.in_stock != null && l.in_stock < l.qty && !o.stock_done ? h('div', { class: 'sub2', style: { background: 'var(--red-soft)' } }, `Only ${l.in_stock} in stock`) : null,
       h('div', { class: 'sub2' }, l.unit_price != null ? `${money(l.unit_price)} each` : '')),
     o.stock_done ? null : h('td', {}, h('button', { class: 'btn ghost sm', 'aria-label': 'Remove', onclick: async () => { await api(`/orders/${id}/items/${l.id}`, { method: 'DELETE' }); reopen(); } }, 'Remove')));
 
@@ -1632,7 +1636,7 @@ const FEE_KINDS = { bricklink: 'BrickLink bill', payment: 'PayPal or card fees',
 const guess = (v, estimated) => (estimated && v ? h('span', { class: 'muted' }, `about ${money(v, 2)}`) : v ? money(v, 2) : h('span', { class: 'muted' }, '–'));
 views.fees = async (root) => {
   const body = h('div');
-  root.append(viewHead('Orders', null, h('button', { class: 'btn primary', onclick: () => feeDialog(render) }, 'Add a fee')), tabs('fees'), body);
+  root.append(viewHead('Orders', tabs('fees'), h('button', { class: 'btn primary', onclick: () => feeDialog(render) }, 'Add a fee')), body);
   const month = (m, o = { month: 'long' }) => new Date(`${m.slice(0, 7)}-15T12:00`).toLocaleDateString(undefined, o);
   async function render() {
     const [d, pp] = await Promise.all([api('/fees' + (feeState.year ? `?year=${feeState.year}` : '')), api('/paypal').catch(() => ({ connected: true }))]);
@@ -1692,7 +1696,7 @@ const marketText = (l) => {
   if (!m) return h('span', { class: 'muted' }, 'Not checked yet');
   if (m.status === 'wrong_color') return h('span', { class: 'chip warn', title: 'BrickLink doesn’t list this part in this color, so its prices are ignored.' }, 'Not made in this color?');
   if (m.status === 'no_sales') return h('span', { class: 'chip', title: 'Nothing sold in this color and condition in the last 6 months, so there’s no average to use.' }, 'No sales in this color');
-  if (m.used_recent) return h('div', { title: `6-month average ${money(m.six_avg)}. The last weeks' sales are higher, so they're used.` }, money(m.avg), h('div', { class: 'sub2', style: { color: 'var(--green)' } }, `recent sales, +${Math.round((m.recent_avg / m.six_avg - 1) * 100)}%`));
+  if (m.used_recent) return h('div', { title: `6-month average ${money(m.six_avg)}. The last weeks' sales are higher, so they're used.` }, money(m.avg), h('div', { class: 'sub2', style: { fontWeight: 600 } }, `recent sales, +${Math.round((m.recent_avg / m.six_avg - 1) * 100)}%`));
   return h('div', {}, money(m.avg), h('div', { class: 'sub2' }, `${plural(m.sales, 'sale')}${m.ignored ? `, ${m.ignored} left out` : ''}`));
 };
 function storeStatus(l) {
@@ -1710,26 +1714,26 @@ function storeStatus(l) {
 
 views.store = async (root) => {
   const st = storeState;
-  const head = h('div'); const statsEl = h('div'); const alertsEl = h('div'); const bar = h('div', { class: 'row', style: { margin: '6px 0 16px', justifyContent: 'space-between' } }); const list = h('div');
-  root.append(head, tabs('store'), statsEl, alertsEl, bar, list);
+  const head = h('div', { class: 'head-slot' }); const statsEl = h('div'); const alertsEl = h('div'); const bar = h('div', { class: 'row', style: { margin: '6px 0 16px', justifyContent: 'space-between' } }); const list = h('div');
+  root.append(head, statsEl, alertsEl, bar, list);
   async function render() {
     const d = await api('/store' + (st.filter !== 'all' ? `?filter=${st.filter}` : ''));
     const s = d.summary;
     // Until your first send, the page is just the steps to get there.
-    if (!s.keys || !s.synced_once) { for (const el of [alertsEl, bar]) el.replaceChildren(); head.replaceChildren(viewHead('Store')); statsEl.replaceChildren(intro('Three steps to sell your pieces on BrickLink. You only do this once.')); await storeGuide(list, s, render); return; }
+    if (!s.keys || !s.synced_once) { for (const el of [alertsEl, bar]) el.replaceChildren(); head.replaceChildren(viewHead('Store', tabs('store'))); statsEl.replaceChildren(intro('Three steps to sell your pieces on BrickLink. You only do this once.')); await storeGuide(list, s, render); return; }
     const sync = await api('/sync');
     const review = !!sync.review || ((!d.settings.auto_sync || !d.settings.auto_push) && s.changes > 0);
     const line = sync.review || (sync.error ? `BrickLink didn’t sync: ${sync.error}`
       : review ? `${plural(s.changes, 'change')} ready to send.`
       : s.changes ? `${plural(s.changes, 'change')} going to BrickLink in the next few minutes. You don’t have to do anything.`
       : `BrickLink is up to date.${sync.last_sync ? ` Synced ${ago(sync.last_sync)}.` : ''}`);
-    head.replaceChildren(viewHead('Store', null,
-      h('button', { class: 'btn', onclick: () => storeSettingsSheet(render) }, 'Prices and discounts'),
-      h('button', { class: 'btn', onclick: () => messagesSheet(render) }, 'Messages to buyers'),
+    head.replaceChildren(viewHead('Store', tabs('store'),
       s.unlisted ? h('button', { class: 'btn' + (review ? '' : ' primary'), onclick: () => listDialog(s.unlisted, render) }, 'Sell more pieces') : null,
       review ? h('button', { class: 'btn primary', onclick: () => syncSheet(render) }, 'Check and send') : null));
-    statsEl.replaceChildren(h('p', { class: 'intro row' }, h('span', {}, line),
-      review ? null : h('button', { class: 'btn sm', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Syncing'; await syncNow(); render().catch(fail); } }, 'Sync now')),
+    statsEl.replaceChildren(h('div', { class: 'intro row' }, h('span', {}, line), h('div', { class: 'row' },
+      h('button', { class: 'btn', onclick: () => storeSettingsSheet(render) }, 'Prices and discounts'),
+      h('button', { class: 'btn', onclick: () => messagesSheet(render) }, 'Messages to buyers'),
+      review ? null : h('button', { class: 'btn', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Syncing'; await syncNow(); render().catch(fail); } }, 'Sync now'))),
     h('div', { class: 'stats' },
       stat('For sale', plural(s.listed, 'lot'), `${s.pieces.toLocaleString()} pieces`),
       stat('Store value', money(s.value, 2), 'at your prices'),
@@ -1741,7 +1745,7 @@ views.store = async (root) => {
       h('table', { class: 'list' }, h('tbody', {}, alerts.map((a) => h('tr', {},
         h('td', {}, img(itemPic(a.item))),
         h('td', {}, h('div', { class: 'itemno' }, a.item.name || a.item.item_no), h('div', { class: 'sub2' }, a.item.item_no)),
-        h('td', {}, h('div', {}, a.from != null ? `${money(a.from)} → ${money(a.to)}` : money(a.to), a.pct != null ? h('b', { style: { color: 'var(--green)', marginLeft: '6px' } }, `+${a.pct}%`) : null),
+        h('td', {}, h('div', {}, a.from != null ? `${money(a.from)} → ${money(a.to)}` : money(a.to), a.pct != null ? h('b', { style: { fontWeight: 700, marginLeft: '6px' } }, `+${a.pct}%`) : null),
           h('div', { class: 'sub2' }, a.cheapest_for_sale ? `Cheapest for sale now ${money(a.cheapest_for_sale)} (${plural(a.for_sale || 0, 'lot')})` : '6-month sold average')),
         h('td', {}, a.listing_id ? h('div', { class: 'row', style: { gap: '6px', justifyContent: 'flex-end' } },
           h('button', { class: 'btn sm', onclick: async () => { await api(`/store/listings/${a.listing_id}/hold`, { method: 'POST', body: { action: 'accept' } }); toast(`Priced at ${money(a.suggested)}.`); render(); } }, `Price at ${money(a.suggested)}`),
@@ -1817,7 +1821,7 @@ async function listingSheet(id, done) {
         h('button', { class: l.price_mode === 'manual' ? 'on' : '', onclick: () => put({ manual_price: manual || l.price || 0 }) }, 'My price')),
       l.price_mode === 'manual' ? h('div', { class: 'row' }, h('input', { type: 'number', step: '0.001', min: 0, value: manual, style: { maxWidth: '140px' }, 'aria-label': 'Your price', oninput: (e) => { manual = e.target.value; } }),
         h('button', { class: 'btn sm', onclick: () => put({ manual_price: manual }) }, 'Save price')) : null,
-      note.note ? h('p', { class: 'small', style: { color: 'var(--red)' } }, note.note) : null,
+      note.note ? h('p', { class: 'small', style: { background: 'var(--red-soft)' } }, note.note) : null,
       note.steps?.length ? h('table', { class: 'list steps' }, h('tbody', {}, note.steps.map(([label, v], i) => h('tr', {}, h('td', {}, label), h('td', { class: 'num' }, i === note.steps.length - 1 ? h('b', {}, money(v)) : money(v)))))) : null,
       note.computed != null && note.computed !== l.price ? h('p', { class: 'small muted' }, `Worked out: ${money(note.computed)}. Listed at ${money(l.price)} while it waits for you.`) : null),
     ok.length > 1 ? h('div', {}, h('h3', {}, '6-month average over time'), lineChart([{ name: '6-month sold average', color: VALUE, points: ok.map((m) => ({ x: m.date, y: m.avg })) }, ...(ok.some((m) => m.stock_min) ? [{ name: 'Cheapest for sale', color: PAID, points: ok.filter((m) => m.stock_min).map((m) => ({ x: m.date, y: m.stock_min })) }] : [])], { height: 180 })) : null,
@@ -1831,7 +1835,7 @@ async function listingSheet(id, done) {
       l.change && l.change.op !== 'skip' ? h('p', { class: 'small' }, `Next sync: ${l.change.why}.`) : null,
       h('p', { class: 'small muted' }, `${l.want.description ? `Buyers see: “${l.want.description}”.` : 'No description for buyers.'} Your private note on BrickLink: “${l.want.remarks}”. The BV# number keeps the lot linked to this piece.`)),
     h('div', { class: 'row' },
-      l.active ? h('button', { class: 'btn ghost', style: { color: 'var(--red)' }, onclick: () => put({ active: false }) }, l.bl_inventory_id ? 'Stop selling (removes it from BrickLink at the next sync)' : 'Stop selling')
+      l.active ? h('button', { class: 'btn ghost', style: { background: 'var(--red-soft)' }, onclick: () => put({ active: false }) }, l.bl_inventory_id ? 'Stop selling (removes it from BrickLink at the next sync)' : 'Stop selling')
         : h('button', { class: 'btn primary', onclick: () => put({ active: true }) }, 'Sell it again'),
       h('button', { class: 'btn ghost', onclick: () => openItem(l.item.id, done) }, 'Open the piece'))));
 }
@@ -1893,13 +1897,13 @@ async function storeGuide(box, s, render) {
     step(1, 'Connect your BrickLink account', h('a', { class: 'btn ghost sm', href: '#/settings' }, 'Change')),
     step(2, 'Choose what to sell', h('button', { class: 'btn ghost sm', onclick: () => { localStorage.removeItem('storeChosen'); render(); } }, 'Change')),
     step(3, 'Check it and send')));
-  const problem = (e, retry) => body.replaceChildren(h('p', { style: { margin: 0, color: 'var(--red)' } }, e.message), h('div', { class: 'row' }, h('button', { class: 'btn', onclick: retry }, 'Try again'), h('a', { class: 'btn ghost', href: '#/settings' }, 'Check my keys')));
+  const problem = (e, retry) => body.replaceChildren(h('p', { style: { margin: 0, background: 'var(--red-soft)' } }, e.message), h('div', { class: 'row' }, h('button', { class: 'btn', onclick: retry }, 'Try again'), h('a', { class: 'btn ghost', href: '#/settings' }, 'Check my keys')));
 
   if (now === 1) {
     const v = {};
     const key = (k, label) => fld(label, h('input', { type: 'password', autocomplete: 'off', oninput: (e) => { v[k] = e.target.value.trim(); } }));
     const names = ['bricklink_consumer_key', 'bricklink_consumer_secret', 'bricklink_token', 'bricklink_token_secret'];
-    const err = h('p', { class: 'small', style: { margin: 0, color: 'var(--red)' }, role: 'alert' });
+    const err = h('p', { class: 'small', style: { margin: 0, background: 'var(--red-soft)' }, role: 'alert' });
     body.append(h('ol', { class: 'how' },
       h('li', {}, 'Open ', h('a', { href: 'https://www.bricklink.com/v2/api/register_consumer.page', target: '_blank' }, 'BrickLink’s API page'), ' and sign in to your seller account.'),
       h('li', {}, 'Register, then add an access token. If it asks for an IP address or a mask, type 0.0.0.0 for each.'),
@@ -2034,8 +2038,8 @@ function storeSettingsSheet(done, { check = false } = {}) {
 // ---------------------------------------------------------------- Claude
 const chatState = { id: null, log: [] };
 views.claude = async (root) => {
-  root.append(viewHead('Dashboard', null,
-    chatState.log.length ? h('button', { class: 'btn', onclick: async () => { if (chatState.id) await api('/chat/' + chatState.id, { method: 'DELETE' }); chatState.id = null; chatState.log = []; go('claude'); } }, 'New conversation') : null), tabs('claude'), intro('Claude can look through your inventory and storage, check values, mark damage and move pieces.'));
+  root.append(viewHead('Dashboard', tabs('claude'),
+    chatState.log.length ? h('button', { class: 'btn', onclick: async () => { if (chatState.id) await api('/chat/' + chatState.id, { method: 'DELETE' }); chatState.id = null; chatState.log = []; go('claude'); } }, 'New conversation') : null), intro('Claude can look through your inventory and storage, check values, mark damage and move pieces.'));
   if (!meta.keys.anthropic) {
     root.append(h('div', { class: 'empty' }, h('p', {}, 'Claude needs a key first. You add it once, in Settings.'), h('a', { class: 'btn primary', href: '#/settings' }, 'Connect Claude')));
     return;
@@ -2077,7 +2081,7 @@ const working = async (b, text, fn) => { const was = b.textContent; b.disabled =
 
 // The recovery code: shown once, then typed back. It's never stored, so leaving the page starts over.
 function codeSteps(box, code, { confirm, done, cancel }) {
-  const err = h('p', { class: 'small', role: 'alert', style: { margin: 0, color: 'var(--red)' } });
+  const err = h('p', { class: 'small', role: 'alert', style: { margin: 0, background: 'var(--red-soft)' } });
   const typed = h('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Recovery code', onkeydown: (e) => { if (e.key === 'Enter') ok.click(); } });
   const ok = h('button', { class: 'btn primary', onclick: async () => {
     if (!typed.value.trim()) { typed.focus(); return; }
@@ -2144,7 +2148,7 @@ async function paypalBox(box, { open = false } = {}) {
         h('button', { class: 'btn danger', onclick: async () => { if (!confirm('Disconnect PayPal? The fees it filled in stay.')) return; try { await api('/paypal', { method: 'DELETE' }); toast('PayPal disconnected.'); again(); } catch (e) { fail(e); } } }, 'Disconnect')));
   }
   const v = { client_id: '', secret: '' };
-  const err = h('p', { class: 'small', role: 'alert', style: { margin: 0, color: 'var(--red)' } });
+  const err = h('p', { class: 'small', role: 'alert', style: { margin: 0, background: 'var(--red-soft)' } });
   return filled(box, text(looks, ' You need a PayPal Business account.'),
     more('Connect PayPal', open, h('div', { class: 'col' }, h('ol', { class: 'how' },
       h('li', {}, 'Open ', h('a', { href: 'https://developer.paypal.com/dashboard/applications/live', target: '_blank' }, 'developer.paypal.com'), ' and sign in.'),
@@ -2234,12 +2238,12 @@ views.settings = async (root, params) => {
         note(`${num(meta.colors.length)} BrickLink colors.${meta.keys.bricklink ? '' : ' Once BrickLink is connected, get BrickLink’s full, current list.'}`),
         meta.keys.bricklink ? h('button', { class: 'btn sm', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { const r = await api('/catalog/bricklink/sync', { method: 'POST' }); await loadMeta(); toast(`Got ${r.colors} colors and ${r.categories} categories from BrickLink.`); renderCatalog(); } catch (er) { fail(er); } b.disabled = false; } }, 'Get colors from BrickLink') : null));
   }
-  renderCatalog();
 
   const check = (on, label, set) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: on, onchange: (e) => set(e.target.checked) }), label);
   const vaultBox = h('div'); const backupBox = h('div'); const macBox = h('div'); const payBox = h('div');
   const password = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'Optional, at least 8 characters' });
   await Promise.all([securityBox(vaultBox), filesBox(backupBox, macBox), paypalBox(payBox, { open: params.get('to') === 'paypal' })]);
+  renderCatalog().catch(fail); // last: the first time after opening, the catalog takes a moment to load
   const panels = {
     accounts: [
       section('BrickLink', actions(test('bricklink')),
@@ -2298,10 +2302,25 @@ views.settings = async (root, params) => {
   };
   const asked = params.get('tab') === 'backup' ? 'files' : params.get('tab');
   open(boxes[asked] ? asked : 'accounts');
-  root.append(viewHead('Settings'), bar, page, saveRow);
+  root.append(viewHead('Settings', bar), page, saveRow);
   const to = params.get('to') && $(`#${CSS.escape(params.get('to'))}`, root);
   if (to) onShown(root, () => { to.scrollIntoView({ block: 'center' }); to.focus({ preventScroll: true }); });
 };
+
+// ================================================================ side list and bottom bar
+let pageSays = ''; // what the bottom bar says when no piece is open
+function status(text) { pageSays = text; if (!sheetItem) $('#where').textContent = text; }
+function path(steps) { $('#where').replaceChildren(...steps.flatMap((t, i) => [i ? h('i', {}, '›') : '', h('span', {}, t)])); }
+
+// Your cabinets, with how full they are.
+let side = { cabinets: [], total: {} };
+async function drawSide({ fresh = false } = {}) {
+  if (fresh) side = await api('/side');
+  const at = currentView === 'storage' ? new URLSearchParams(location.hash.split('?')[1] || '').get('cab') : null;
+  const icon = () => $('#nav a[data-view=storage] .ic').cloneNode(true);
+  $('#cabs').replaceChildren(...side.cabinets.map((c) => h('button', { type: 'button', class: at === String(c.id) ? 'on' : '', title: c.capacity ? `${num(c.pieces)} of ${num(c.capacity)} pieces` : plural(c.pieces, 'piece'), onclick: () => go('storage', `?cab=${c.id}`) },
+    icon(), h('span', {}, c.name), c.capacity ? h('i', { class: 'full' + (c.pieces / c.capacity > 0.9 ? ' high' : '') }, h('i', { style: { width: `${Math.min(100, Math.max(c.pieces ? 6 : 0, (c.pieces / c.capacity) * 100))}%` } })) : null)));
+}
 
 // ================================================================ router
 async function loadMeta() {
@@ -2328,6 +2347,7 @@ async function route({ quiet = false } = {}) {
   const main = $('#main');
   if (currentView) scrolls[currentView] = main.scrollTop;
   currentView = name;
+  document.body.dataset.view = name; pageSays = '';
   const back = scrolls[name] || 0;
   if (name !== 'scan') stopCamera();
   if (!quiet) closeSheet();
@@ -2340,8 +2360,9 @@ async function route({ quiet = false } = {}) {
     for (const fn of shownHooks.get(fresh) || []) fn();
   };
   const slow = quiet ? 0 : setTimeout(show, 250);
-  try { await views[name](fresh, new URLSearchParams(qs || '')); } catch (e) { fresh.append(h('p', { style: { color: 'var(--red)' } }, e.message)); }
+  try { await views[name](fresh, new URLSearchParams(qs || '')); } catch (e) { fresh.append(h('p', { style: { background: 'var(--red-soft)' } }, e.message)); }
   clearTimeout(slow);
+  if (token === routing) drawSide({ fresh: true }).then(() => { const t = side.total; if (!pageSays && token === routing) status(t.lots ? `${plural(t.pieces, 'piece')} in ${plural(t.lots, 'lot')}, worth ${money(t.value)}` : 'No pieces yet'); }).catch(() => {});
   const early = fresh.isConnected;
   show();
   // Shown before its list was there: go back to your spot now, unless you've already moved.

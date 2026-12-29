@@ -231,7 +231,7 @@ tr.sel .sub2, tr.sel .muted { color: var(--ink); }
 /* The inventory: one line for each lot, like files in a folder. */
 .browse td { white-space: nowrap; height: 36px; }
 .browse td:first-child { width: 1%; }
-.browse .thumb { width: 38px; height: 28px; }
+.browse .thumb { width: 40px; height: 34px; }
 .browse .c-name { width: 46%; max-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
 @container (max-width: 900px) { .browse .c-no { display: none; } }
 @container (max-width: 780px) { .browse .c-cond, .browse .c-place > span:not(.muted) { display: none; } }
@@ -504,7 +504,7 @@ table.zones select, table.zones input { width: auto; max-width: 260px; }
 .cpick .sw.on { outline: 3px solid var(--ink); outline-offset: 2px; }
 .cpick .sw:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 img.thumb.sm { width: 34px; height: 28px; }
-img.thumb.photo { border-radius: 4px; object-fit: cover; filter: none; }
+img.thumb.photo { border-radius: 4px; filter: none; } /* shown whole, never cut to fit */
 .drawer .pics { display: flex; gap: 3px; margin-top: 4px; }
 .drawer img.mini { width: 34px; height: 28px; object-fit: contain; filter: var(--lift); }
 
@@ -582,7 +582,7 @@ tr:hover .step-qty button, tr:focus-within .step-qty button, tr.sel .step-qty bu
 .tray-head { display: grid; grid-template-columns: 124px minmax(150px, 1fr) auto auto; gap: 8px 16px; align-items: center; padding: 10px 0; }
 .tray-head.put { grid-template-columns: 60px minmax(150px, 1fr) minmax(120px, 1fr) auto; }
 .tray-pics { display: flex; gap: 8px; align-items: center; min-height: 54px; }
-.tray-pics .shot { width: 56px; height: 54px; object-fit: cover; border-radius: var(--r); }
+.tray-pics .shot { width: 56px; height: 54px; object-fit: contain; border-radius: var(--r); }
 .tray-fields { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .tray-fields select, .tray-fields input[type=text] { width: auto; }
 .tray-acts { display: flex; justify-content: flex-end; }

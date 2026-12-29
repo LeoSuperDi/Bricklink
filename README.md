@@ -2,7 +2,8 @@
 
 A Mac app for your LEGO collection. It combines:
 
-- **Scanning like Brickognize.** Drop a photo, paste one, or hold a piece up to your MacBook's webcam to identify parts, sets and minifigs.
+- **Add pieces from photos.** Drop in as many photos as you like (iPhone photos too), use the webcam, or type numbers. Brickognize identifies each photo. Everything lands in one list: pick colors, fix what's wrong, and add it all with one button. Tick **Also sell these on BrickLink** to put them up for sale at the same time.
+- **The usual version, marked.** When a photo could be several versions of a minifig, the one with the most BrickLink listings is marked **Most listed**, and a part's most common color comes first (needs BrickLink keys).
 - **Seller dashboard.** What to do next, sales for today, yesterday, the last 7 and 30 days, a 30-day chart built from bricks, and the room left in your drawers.
 - **Syncs with BrickLink by itself.** Every 10 minutes while the app is open: orders come in, your listings go out. See [Your BrickLink store](#your-bricklink-store).
 - **Quick to get around.** Command K finds any piece, drawer or page. Command 1 to 9 opens a page, `/` searches the list, the arrow keys walk through it, and Escape closes the side panel.
@@ -61,13 +62,13 @@ Every key is optional. Without any keys, scanning, storage and organizing still 
 
 ### The built-in parts catalog
 
-BrickVault ships with a full catalog of parts, minifigs and sets, plus LEGO element ids (the 6 or 7 digit number on LEGO bags and in instruction part lists, which tells you the part and the color). In **Scan & add**, type a number (`3001`, `75192`, `4211398`) or words (`plate 1x2`, `minifig head smile`) and it's found offline. The catalog comes from [Rebrickable's free downloads](https://rebrickable.com/downloads/), which use BrickLink's numbers for most parts, and each build of the app refreshes it (`npm run catalog`).
+BrickVault ships with a full catalog of parts, minifigs and sets, plus LEGO element ids (the 6 or 7 digit number on LEGO bags and in instruction part lists, which tells you the part and the color). On the **Add pieces** page, type a number (`3001`, `75192`, `4211398`) or words (`plate 1x2`, `minifig head smile`) and it's found offline. The catalog comes from [Rebrickable's free downloads](https://rebrickable.com/downloads/), which use BrickLink's numbers for most parts, and each build of the app refreshes it (`npm run catalog`).
 
 BrickLink's own catalog is built in too, from BrickLink's Catalog Download files, so BrickLink's exact numbers (like `sw0002` for minifigs and `3626cpb0300` for printed heads) are found first, with their theme and year. To use a newer copy than the one in the app: sign in on bricklink.com, open [Catalog Download](https://www.bricklink.com/catalogDownload.asp), download Parts, Minifigures and Sets as a **Tab-Delimited File** with **Include Year** ticked (XML works too), and add the files in **Settings › Parts catalog**.
 
 To update the built-in copy for a new version of the app: `node scripts/build-bricklink.mjs Parts.txt Minifigures.txt Sets.txt`.
 
-With BrickLink keys (below), the app also uses BrickLink's API: **Get colors from BrickLink** in Settings loads BrickLink's full, current color list, every lookup is saved to your BrickLink catalog, and Scan & add shows the colors each part was actually made in.
+With BrickLink keys (below), the app also uses BrickLink's API: **Get colors from BrickLink** in Settings loads BrickLink's full, current color list, every lookup is saved to your BrickLink catalog, and Add pieces shows the colors each part was actually made in.
 
 ### Colors
 
@@ -75,7 +76,7 @@ The color picker is sorted by family (white, grays, black, reds and pinks, orang
 
 ### Pictures
 
-Parts, minifigs and sets show BrickLink's picture in the right color, in Scan & add, Inventory, the drawers on the Storage page, move lists and orders. Pictures are saved on your Mac after the first time, so they also work offline. You can add your own photo to any piece (Inventory, then the piece, then **Add my photo**), and the photo you scanned is kept unless you turn that off in Settings.
+Parts, minifigs and sets show BrickLink's picture in the right color, on the Add pieces page, Inventory, the drawers on the Storage page, move lists and orders. Pictures are saved on your Mac after the first time, so they also work offline. You can add your own photo to any piece (Inventory, then the piece, then **Add my photo**), and the photo you scanned is kept unless you turn that off in Settings.
 
 ---
 
@@ -121,20 +122,22 @@ The **Orders** tab keeps track of what you sell and what you buy.
 
 ## Your BrickLink store
 
-The **Store** tab runs your BrickLink store from BrickVault. Add your four BrickLink API keys in Settings first.
+The **Store** tab runs your BrickLink store from BrickVault. The first time, it walks you through three steps: connect your account, choose what to sell, then check it and send.
 
-- **List pieces** from your inventory: everything at once, or one piece from Inventory with **Sell on BrickLink**. Lots already in your BrickLink store are matched to your pieces, and the ones BrickVault doesn't have can be brought in.
+- **Sell pieces** by ticking the box when you add them, with **Sell more pieces** on the Store page, or one at a time from Inventory. Lots already in your BrickLink store are matched to your pieces, and the ones BrickVault doesn't have can be brought in.
 - **Prices follow the 6-month sold average** for that exact part, color and condition, from BrickLink's price guide. You can count each sale once (the default) or weight sales by how many pieces they had. A single sale far from the rest is left out, so one odd sale can't skew the price. You can still set your own price on any lot.
 - **Rising prices are followed and highlighted:** when the sales of the last 30 days are clearly higher than the 6-month average (by 15% or more, with at least 2 recent sales), the lot is priced from the recent sales instead, so it isn't sold at what it was worth months ago. Those lots are highlighted in green with a **Rising** tag, and the **Rising** filter lists them. The days, the percentage and the number of sales can be changed in Pricing and discounts, or this can be turned off.
+- **Messages to buyers:** write a message once for each condition (New, Good, Fair…) and for damaged pieces. It's added to every matching lot on BrickLink.
 - **Colors that never sold are ignored.** If nothing sold in that color and condition in the last 6 months, or the part was never made in that color, its price data isn't used. The lot keeps its price and shows under **Needs a look**.
 - **Discounts are done in BrickVault**, not on BrickLink: a + or − on all auto prices, a discount per condition (Good, Fair, Poor…), the damage discount for damaged pieces, and a store sale with an end date. The result is sent to BrickLink as the lot's price, and BrickLink's own store sale is set back to 0. Each lot shows how its price was worked out.
 - **Price jumps:** minifigs (or parts and sets, if you choose) are flagged when their 6-month average rises by 20% or more, or when even the cheapest one for sale is well above what they sold for. A listed one keeps its old price, and a new one isn't put up for sale, until you choose its price. A big price drop waits for you too.
-- **Sync:** **Review changes** reads your store, then shows every lot that would be added, updated or removed before anything is sent. Changes go one lot at a time, with the quantity sent as a difference, the way BrickLink expects. Pieces in sales that haven't shipped are taken off BrickLink, and new BrickLink orders are fetched before every sync so their pieces aren't put back up for sale. Each lot carries its drawer and a "BV#" number in BrickLink's private remarks, so a sync that's cut off never makes a lot twice, and duplicate lots are pointed out.
-- **Automatic sync:** check and send the first changes yourself. After that, every 10 minutes while the app is open, BrickVault reads your store, brings in new orders, and sends your changes. It stops and asks you first if a sync would remove a lot of listings (more than 5, and over a fifth of your store). The bottom of the sidebar shows how it's going. You can turn it off under **Pricing and discounts** on the Store page.
+- **Sync:** **Check and send** reads your store, then shows every lot that would be added, updated or removed before anything is sent. Changes go one lot at a time, with the quantity sent as a difference, the way BrickLink expects. Pieces in sales that haven't shipped are taken off BrickLink, and new BrickLink orders are fetched before every sync so their pieces aren't put back up for sale. Each lot carries its drawer and a "BV#" number in BrickLink's private remarks, so a sync that's cut off never makes a lot twice, and duplicate lots are pointed out.
+- **Automatic sync:** check and send the first changes yourself. After that, every 10 minutes while the app is open, BrickVault reads your store, brings in new orders, and sends your changes. It stops and asks you first if a sync would remove a lot of listings (more than 5, and over a fifth of your store). The bottom of the sidebar shows how it's going. You can turn it off under **Prices and settings** on the Store page.
 - **Every day** while the app is open, prices are checked. BrickVault counts its BrickLink API calls and stops before the daily limit (BrickLink allows 5,000 a day).
 
 ## Other features
 
+- **Inventory filters**: parts, sets or minifigs, damaged or not, condition, for sale or not, and pieces with no drawer yet.
 - **Price check**: what a set, minifig or part sells for on BrickLink, new and used, and whether you already own it.
 - **Part out**: adds every part from a set to your inventory (using BrickLink's set contents) and files each one in its drawer.
 - **Export and import**: a full JSON backup, CSV, and BrickLink XML (works for BrickLink wanted lists and mass upload).

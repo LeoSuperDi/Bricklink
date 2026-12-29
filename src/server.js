@@ -1,6 +1,10 @@
 import express from 'express';
 import multer from 'multer';
 import path from 'node:path';
+import os from 'node:os';
+import fs from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { initDb, db, hydrate, getSetting, setSetting, isSecretKey, logActivity, flush } from './db.js';
 import { COLORS, colorGroups, colorById, colorByName, inferCategory, commonPartName, COLOR_FAMILIES, SIZE_CLASSES, BROAD_GROUPS, MINIFIG_TYPES } from './catalog.js';
@@ -217,6 +221,17 @@ export function createApp() {
     res.json(await api.brickognize(req.file.buffer, req.file.mimetype, req.body?.mode || 'all'));
   }));
 
+  // iPhone photos (HEIC) as JPEG, with the converter that comes with macOS.
+  app.post('/api/photo/jpeg', upload.single('image'), ah(async (req, res) => {
+    if (!req.file) return res.status(400).json({ error: 'No image uploaded' });
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'brickvault-'));
+    try {
+      await fs.writeFile(path.join(dir, 'in.heic'), req.file.buffer);
+      await promisify(execFile)('/usr/bin/sips', ['-s', 'format', 'jpeg', '-Z', '2000', path.join(dir, 'in.heic'), '--out', path.join(dir, 'out.jpg')], { timeout: 20000 });
+      res.type('jpeg').send(await fs.readFile(path.join(dir, 'out.jpg')));
+    } catch { res.status(422).json({ error: 'That photo couldn’t be opened. Save it as a JPEG and try again.' }); } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  }));
+
   app.post('/api/analyze', upload.single('image'), ah(async (req, res) => {
     if (!req.file) return res.status(400).json({ error: 'No image uploaded' });
     res.json(await analyzePhoto(req.file.buffer, req.file.mimetype, String(req.body?.hint || '').slice(0, 1000)));
@@ -311,9 +326,21 @@ export function createApp() {
     res.json({ colors: colors.length, categories: Object.keys(categories).length });
   }));
   // Which colors a part comes in: BrickLink when keys are set, else the built-in catalog.
+  // Of several versions of a minifig or set, how many lots of each are for sale: the usual one has the most.
+  app.get('/api/catalog/listed', ah(async (req, res) => {
+    const nos = String(req.query.nos || '').split(',').filter(Boolean).slice(0, 5);
+    const kind = req.query.kind === 'set' ? 'set' : 'minifig';
+    if (!getSetting('bricklink_consumer_key') || !getSetting('bricklink_token') || api.bricklinkCallsLeft() < 500) return res.json({});
+    const lots = await Promise.all(nos.map((no) => api.bricklinkLots(kind, no).catch(() => null)));
+    // One missing count could crown the wrong one, so then there's no answer.
+    res.json(lots.includes(null) ? {} : Object.fromEntries(nos.map((no, i) => [no, lots[i]])));
+  }));
   app.get('/api/catalog/colors/:no', ah(async (req, res) => {
     if (getSetting('bricklink_consumer_key') && getSetting('bricklink_token')) {
-      try { return res.json({ source: 'BrickLink', ids: await api.bricklinkKnownColors(req.params.no) }); } catch { /* fall back */ }
+      try {
+        const cs = (await api.bricklinkColorCounts(req.params.no)).sort((a, b) => b.n - a.n);
+        return res.json({ source: 'BrickLink', ids: cs.map((c) => c.id), common: cs.length > 1 && cs[0].n > cs[1].n ? cs[0].id : null });
+      } catch { /* fall back */ }
     }
     res.json({ source: 'catalog', ids: colorsFor(req.params.no) });
   }));
@@ -336,13 +363,14 @@ export function createApp() {
       const kinds = Array.isArray(b.kinds) && b.kinds.length ? b.kinds : ['part', 'minifig', 'set'];
       ids = db.all(`SELECT id FROM items i WHERE qty > 0 AND kind IN (${kinds.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM listings l WHERE l.item_id = i.id)`, ...kinds).map((r) => r.id);
     }
-    res.json({ listed: store.listItems(ids, b).length });
+    res.json({ listed: store.listItems(ids, b).length, item_ids: ids });
   });
   app.get('/api/store/listings/:id', (req, res) => { const l = store.listing(req.params.id); if (!l) return res.status(404).json({ error: 'Not found' }); res.json(l); });
   app.put('/api/store/listings/:id', (req, res) => res.json(store.listing(store.updateListing(req.params.id, req.body || {}).id)));
   app.post('/api/store/listings/:id/hold', (req, res) => res.json(store.resolveHold(req.params.id, req.body?.action)));
   app.delete('/api/store/listings/:id', (req, res) => { db.run('DELETE FROM listings WHERE id = ? AND bl_inventory_id IS NULL', req.params.id); db.run('UPDATE listings SET active = 0 WHERE id = ?', req.params.id); res.json({ ok: true }); });
   app.post('/api/store/refresh', ah(async (req, res) => res.json(await store.refreshPrices({ force: !!req.body?.force, itemIds: req.body?.item_ids }))));
+  app.get('/api/store/progress', (req, res) => res.json(store.priceProgress));
   app.post('/api/store/pull', ah(async (req, res) => res.json(await store.pullStore())));
   app.get('/api/store/preview', (req, res) => res.json(store.previewSync()));
   app.post('/api/store/push', ah(async (req, res) => {
@@ -401,6 +429,11 @@ export function createApp() {
     if (query.kind) { where.push('kind = ?'); p.push(query.kind); }
     if (query.storage_id) { where.push('storage_id = ?'); p.push(Number(query.storage_id)); }
     if (query.damaged === '1') where.push('damaged = 1');
+    if (query.damaged === '0') where.push('COALESCE(damaged, 0) = 0');
+    if (query.condition) { where.push("COALESCE(condition, 'used') = ?"); p.push(query.condition); }
+    const forSale = 'EXISTS (SELECT 1 FROM listings l WHERE l.item_id = items.id AND l.active = 1)';
+    if (query.sale === '1') where.push(forSale);
+    if (query.sale === '0') where.push(`NOT ${forSale}`);
     if (query.unsorted === '1') where.push('storage_id IS NULL');
     if (query.category) { where.push('category = ?'); p.push(query.category); }
     const sorts = { name: 'name COLLATE NOCASE', value: 'qty*COALESCE(current_value,0) DESC', recent: 'id DESC', qty: 'qty DESC', number: 'item_no' };

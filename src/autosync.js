@@ -94,4 +94,4 @@ export async function tick() {
 }
 
 /** After a sync you started yourself: what was held for review has been dealt with. */
-export function reviewed() { state.review = null; state.error = null; state.waiting = 0; }
+export function reviewed() { setSetting('auto_sync_last', new Date().toISOString()); state.review = null; state.error = null; state.waiting = 0; }

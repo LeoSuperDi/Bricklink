@@ -24,6 +24,7 @@ export const STORE_DEFAULTS = {
   recent_min_sales: 2,
   adjust_pct: 0, // + or - on top of the 6-month average, for every auto-priced lot
   condition_discounts: { new: 0, like_new: 0, good: 0, fair: 10, poor: 25, used: 0 },
+  messages: { new: '', like_new: '', good: '', fair: '', poor: '', used: '', damaged: '' }, // what buyers read on each lot; empty: just the condition
   damaged_discount: true, // use the damage discounts from Settings for damaged pieces
   sale_pct: 0, // a store-wide sale, done in BrickVault (BrickLink's own sale stays at 0)
   sale_kinds: ['part', 'minifig', 'set'],
@@ -42,11 +43,13 @@ export const STORE_DEFAULTS = {
 export function storeSettings() {
   const s = { ...STORE_DEFAULTS, ...(getSetting('store', {}) || {}) };
   s.condition_discounts = { ...STORE_DEFAULTS.condition_discounts, ...(s.condition_discounts || {}) };
+  s.messages = { ...STORE_DEFAULTS.messages, ...(s.messages || {}) };
   return s;
 }
 export function saveStoreSettings(patch) {
   const cur = getSetting('store', {}) || {};
   const next = { ...cur, ...patch };
+  if (patch.messages) next.messages = Object.fromEntries(Object.keys(STORE_DEFAULTS.messages).map((k) => [k, String(patch.messages[k] || '').replace(/\s+/g, ' ').trim().slice(0, 200)]));
   for (const n of ['adjust_pct', 'sale_pct', 'min_price', 'jump_pct', 'max_drop_pct', 'daily_budget', 'recent_days', 'recent_rise_pct', 'recent_min_sales']) if (next[n] !== undefined) next[n] = Number(next[n]) || 0;
   next.adjust_pct = Math.max(-90, Math.min(500, next.adjust_pct || 0));
   next.sale_pct = Math.max(0, Math.min(95, next.sale_pct || 0));
@@ -288,11 +291,15 @@ export function resolveHold(id, action) {
 function wantedLot(item, l) {
   const qty = Math.max(0, (item?.qty || 0) - reserved(item.id) - (l.keep_qty || 0));
   const desc = [];
+  const { messages } = storeSettings();
   if (item.sealed) desc.push('Sealed');
-  else if (!['new', 'used'].includes(item.condition)) desc.push(`${conditionLabel(item.condition)} condition`);
+  const message = messages[item.condition || 'used'];
+  if (message) desc.push(message);
+  else if (!item.sealed && !['new', 'used'].includes(item.condition)) desc.push(`${conditionLabel(item.condition)} condition`);
   if (item.damaged) desc.push(['Damaged', item.damage_tags?.length ? `(${item.damage_tags.join(', ')})` : '', item.damage_notes ? `: ${item.damage_notes}` : ''].join(' ').replace(/\s+:/, ':').trim());
+  if (item.damaged && messages.damaged) desc.push(messages.damaged);
   const where = item.storage_id ? unitPath(item.storage_id) : '';
-  return { qty, price: l.price, description: desc.join('. '), remarks: [where, `BV#${item.id}`].filter(Boolean).join(' ') };
+  return { qty, price: l.price, description: desc.reduce((a, b) => (a ? `${a}${/[.!?]$/.test(a) ? ' ' : '. '}${b}` : b), ''), remarks: [where, `BV#${item.id}`].filter(Boolean).join(' ') };
 }
 
 export function listing(id) {
@@ -323,8 +330,11 @@ let refreshing = null;
  * Gets today's BrickLink prices for every listed lot (and every minifig you own, to catch price jumps),
  * oldest first, within today's API budget.
  */
+/** How far a price check has got, for the progress text. */
+export const priceProgress = { done: 0, total: 0 };
 export function refreshPrices(opts = {}) {
-  if (refreshing) return refreshing;
+  // A few pieces you just put up for sale wait their turn instead of being skipped.
+  if (refreshing) return opts.itemIds ? refreshing.catch(() => {}).then(() => refreshPrices(opts)) : refreshing;
   refreshing = (async () => {
     const s = storeSettings();
     const out = { checked: 0, repriced: 0, flagged: [], no_sales: 0, wrong_color: 0, errors: [], stopped: null };
@@ -336,7 +346,9 @@ export function refreshPrices(opts = {}) {
     for (const r of listed) byItem.set(r.item_id, r.id);
     const ids = opts.itemIds ? [...byItem.keys()].filter((id) => opts.itemIds.includes(id)) : [...byItem.keys()];
     const done = new Set();
+    Object.assign(priceProgress, { done: 0, total: ids.length });
     for (const itemId of ids) {
+      priceProgress.done++;
       const item = itemRow(itemId);
       if (!item) continue;
       const k = [item.kind, item.item_no, colorKey(item), blCond(item)].join('|');
@@ -362,10 +374,10 @@ export function refreshPrices(opts = {}) {
         saveWatchFlag(itemId, jump);
       }
     }
-    setSetting('store_last_refresh', new Date().toISOString());
+    if (!opts.itemIds) setSetting('store_last_refresh', new Date().toISOString()); // checking a few isn't the daily check
     logActivity('store', `Checked ${out.checked} BrickLink prices: ${out.repriced} changed, ${out.flagged.length} price jump${out.flagged.length === 1 ? '' : 's'}`);
     return out;
-  })().finally(() => { refreshing = null; });
+  })().finally(() => { refreshing = null; priceProgress.total = 0; });
   return refreshing;
 }
 
@@ -600,6 +612,7 @@ export function storeSummary() {
     alerts: priceAlerts().length,
     rising: all.filter((l) => l.active && l.price_mode === 'auto' && l.market?.used_recent).length,
     last_refresh: getSetting('store_last_refresh', null), last_pull: getSetting('store_last_pull', null), last_push: getSetting('store_last_push', null),
+    only_on_bricklink: (getSetting('store_only_on_bricklink', []) || []).filter((x) => !x.duplicate).length,
     synced_once: !!getSetting('store_synced_once', false), calls_today: api.bricklinkCallsToday(), calls_left: api.bricklinkCallsLeft(), keys: hasKeys(),
     unlisted: db.get('SELECT COUNT(*) AS n FROM items i WHERE qty > 0 AND NOT EXISTS (SELECT 1 FROM listings l WHERE l.item_id = i.id)').n,
   };

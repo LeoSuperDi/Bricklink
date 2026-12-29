@@ -129,8 +129,22 @@ export async function bricklinkCategories() {
 }
 /** The colors a part is made in, as BrickLink color ids. */
 export async function bricklinkKnownColors(itemNo) {
+  return (await bricklinkColorCounts(itemNo)).map((c) => c.id);
+}
+/** The same, with how many BrickLink counts in each color. */
+export async function bricklinkColorCounts(itemNo) {
   const d = await bl(`/items/PART/${encodeURIComponent(itemNo)}/colors`);
-  return (d || []).map((c) => c.color_id);
+  return (d || []).map((c) => ({ id: c.color_id, n: Number(c.quantity) || 0 }));
+}
+/** How many lots of a minifig or set are for sale on BrickLink, new and used. */
+const lotsSeen = new Map();
+export async function bricklinkLots(kind, itemNo) {
+  const key = `${kind} ${itemNo} ${new Date().toDateString()}`;
+  if (!lotsSeen.has(key)) {
+    const [n, u] = await Promise.all(['N', 'U'].map((cond) => bricklinkGuide(kind, itemNo, null, cond, 'stock')));
+    lotsSeen.set(key, (n.lots || 0) + (u.lots || 0));
+  }
+  return lotsSeen.get(key);
 }
 /** Orders: direction 'in' (you sold) or 'out' (you bought). */
 export async function bricklinkOrders(direction = 'in') {

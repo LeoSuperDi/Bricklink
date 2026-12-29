@@ -17,6 +17,7 @@ const market = {}; // "TYPE/no/color/cond/guide" -> { prices: [[qty, price]...] 
 const puts = [];
 const blOrders = [];
 let ordersDown = false;
+const colorCount = {};
 let dropNextCreate = false;
 let rejectNumericQty = false;
 const setMarket = (type, no, color, cond, guide, prices) => { market[[type, no, color, cond, guide].join('/')] = prices; };
@@ -46,7 +47,7 @@ before(async () => {
       const bad = (code, message) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ meta: { code, message, description: message } })); };
       if (!/^OAuth /.test(req.headers.authorization || '')) return bad(401, 'BAD_OAUTH_REQUEST');
       let m;
-      if ((m = /^\/items\/PART\/([^/]+)\/colors$/.exec(p))) return ok((known[m[1]] || []).map((id) => ({ color_id: id, quantity: 1 })));
+      if ((m = /^\/items\/PART\/([^/]+)\/colors$/.exec(p))) return ok((known[m[1]] || []).map((id) => ({ color_id: id, quantity: colorCount[id] || 1 })));
       if ((m = /^\/items\/([A-Z]+)\/([^/]+)\/price$/.exec(p))) {
         const color = u.searchParams.get('color_id');
         return ok(guide(m[1], decodeURIComponent(m[2]), color == null ? -1 : Number(color), u.searchParams.get('new_or_used'), u.searchParams.get('guide_type')));
@@ -332,4 +333,47 @@ test('a piece that’s gone here is taken down on BrickLink, but many at once wa
   await call('/store/push', 'POST', {});
   assert.ok(!ids.some(lotOf));
   assert.equal((await call('/sync')).review, null);
+});
+
+test('checking the price of one piece leaves the daily price check due', async () => {
+  const before = (await call('/store')).summary.last_refresh;
+  const one = (await call('/store')).listings[0];
+  await call('/store/refresh', 'POST', { item_ids: [one.item.id] });
+  assert.equal((await call('/store')).summary.last_refresh, before);
+  await call('/store/refresh', 'POST', {});
+  assert.notEqual((await call('/store')).summary.last_refresh, before);
+});
+
+test('the version of a minifig most sellers list, and the most common color of a part', async () => {
+  market[['MINIFIG', 'zz001', -1, 'U', 'stock'].join('/')] = [[1, 5], [1, 6]];
+  market[['MINIFIG', 'zz001a', -1, 'U', 'stock'].join('/')] = [[1, 5], [1, 6], [2, 7]];
+  assert.deepEqual(await call('/catalog/listed?kind=minifig&nos=zz001,zz001a'), { zz001: 2, zz001a: 3 });
+  colorCount[11] = 9; known.zz3001 = [5, 11, 1];
+  const c = await call('/catalog/colors/zz3001');
+  assert.equal(c.common, 11);
+  assert.equal(c.ids.length, 3);
+});
+
+test('a message for each condition goes on the lot, and inventory filters', async () => {
+  const add = async (b) => (await call('/items', 'POST', { kind: 'part', item_no: '3024', color_id: 5, qty: 2, ...b })).item;
+  const good = await add({ condition: 'good' });
+  const bad = await add({ condition: 'good', damaged: true, damage_severity: 'minor', damage_tags: ['Scratched'] });
+  await call('/store/list', 'POST', { item_ids: [good.id, bad.id], price_mode: 'manual', manual_price: 1 });
+  const text = async (id) => (await call('/store')).listings.find((l) => l.item.id === id).want.description;
+  assert.equal(await text(good.id), 'Good condition');
+  await call('/store/settings', 'PUT', { messages: { good: 'Clean and tight!', damaged: 'See the notes.' } });
+  assert.equal(await text(good.id), 'Clean and tight!');
+  assert.equal(await text(bad.id), 'Clean and tight! Damaged (Scratched). See the notes.');
+  await call('/store/settings', 'PUT', { sale_pct: 0 });
+  assert.equal(await text(good.id), 'Clean and tight!', 'other settings leave the messages alone');
+  await call('/store/settings', 'PUT', { messages: {} });
+  assert.equal(await text(good.id), 'Good condition');
+
+  const ids = async (qs) => (await call('/items?q=3024&' + qs)).map((i) => i.id);
+  assert.deepEqual(await ids('damaged=1'), [bad.id]);
+  assert.ok((await ids('damaged=0')).includes(good.id) && !(await ids('damaged=0')).includes(bad.id));
+  assert.equal((await ids('condition=new')).length, 0);
+  assert.ok((await ids('sale=1&condition=good')).includes(good.id));
+  assert.ok(!(await ids('sale=0')).includes(good.id));
+  assert.equal((await ids('kind=set')).length, 0);
 });

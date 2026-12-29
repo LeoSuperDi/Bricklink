@@ -19,7 +19,7 @@ before(async () => {
       const last = j.messages[j.messages.length - 1];
       const isToolResult = Array.isArray(last.content) && last.content[0]?.type === 'tool_result';
       if (j.output_config?.format?.schema?.properties?.groups) {
-        const plan = { summary: 'Plates split by color, the rest by category.', storage: 'Your drawers fit it.', tips: ['Label each drawer.'], groups: [
+        const plan = { summary: 'Plates split by color, the rest by category.', storage: 'Your drawers fit it.', cabinets: /two cabinets/.test(JSON.stringify(j.messages)) ? [{ name: 'Left cabinet', type: 'cabinet', holds: 'parts', rows: 11, cols: 4, capacity: 80, damaged_only: false }, { name: 'Repair box', type: 'case', holds: 'any', rows: 1, cols: 400, capacity: -5, damaged_only: true }] : [], tips: ['Label each drawer.'], groups: [
           { name: 'Plates', match: { kind: '', group: '', category: 'Plates', color_family: '', color: '', size: '', minifig: '', theme: '', condition: '', name_contains: '' }, split: 'color', why: 'You have lots of plates.' },
           { name: 'Everything else', match: { kind: '', group: '', category: '', color_family: '', color: '', size: '', minifig: '', theme: '', condition: '', name_contains: '' }, split: 'category', why: 'Small groups.' }] };
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -378,4 +378,55 @@ test('Claude designs a storage plan sized to the pieces you have', async () => {
   assert.ok([...keys].some((k) => k.startsWith('Plates, ')), 'plates are split by color');
   const saved = await call('/organize/custom');
   assert.equal(saved.summary, plan.summary);
+});
+
+test('you describe the storage you want, and saying yes to the plan adds the cabinets once', async () => {
+  const roots = async () => (await call('/storage')).filter((u) => !u.parent_id).map((u) => u.name);
+  const before = await roots();
+  const plan = await call('/organize/design', 'POST', { goals: 'I have two cabinets. Keep minifig parts apart.' });
+  assert.match(JSON.stringify(fakeRequests.at(-1).messages), /Keep minifig parts apart/);
+  assert.equal(plan.asked, 'I have two cabinets. Keep minifig parts apart.');
+  assert.equal(plan.cabinets[1].cols, 50, 'sizes stay within what a cabinet can be');
+  assert.deepEqual(await roots(), before, 'nothing is added before you say yes');
+
+  const changed = await call('/organize/design', 'POST', { goals: 'Put plates by size.', current: plan });
+  const sent = JSON.stringify(fakeRequests.at(-1).messages);
+  assert.match(sent, /The plan you made for them/);
+  assert.match(sent, /Put plates by size/);
+  assert.equal(changed.asked, `${plan.asked}\nPut plates by size.`);
+
+  assert.equal((await call('/organize/custom', 'PUT', changed)).added, 2);
+  assert.deepEqual((await roots()).sort(), [...before, 'Left cabinet', 'Repair box'].sort());
+  const saved = await call('/organize/custom');
+  assert.equal(saved.asked, changed.asked);
+  await call('/organize/custom', 'PUT', saved);
+  assert.equal((await roots()).length, before.length + 2, 'saving the plan again adds nothing');
+});
+
+test('fees: estimates per sale, what you type wins, and a real bill replaces the month it covers', async () => {
+  const { bricklinkFee } = await import('../src/orders.js');
+  assert.deepEqual([100, 500, 800, 1500].map(bricklinkFee), [3, 15, 21, 30], 'BrickLink fee table');
+  const sale = (b) => call('/orders', 'POST', { direction: 'sale', platform: 'BrickLink', status: 'paid', ordered_at: '2019-03-10', total: 110, items: [{ item_no: '3001', qty: 10, unit_price: 10 }], ...b });
+  const a = await sale({});
+  assert.deepEqual([a.fees.platform, a.fees.payment, a.fees.kept], [3, 4.33, 102.67]);
+  assert.equal((await sale({ payment_method: 'Cash', ordered_at: '2019-04-01' })).fees.payment, 0);
+  assert.equal((await sale({ status: 'pending' })).fees, null, 'nothing before the buyer pays');
+  await sale({ status: 'cancelled' });
+  const typed = await call(`/orders/${a.id}`, 'PUT', { fee_payment: 4 });
+  assert.equal(typed.fees.payment, 4);
+  assert.equal(typed.fees.payment_estimated, false);
+
+  let r = await call('/fees?year=2019');
+  assert.equal(r.months[2].orders, 1);
+  assert.equal(r.totals.total, 10);
+  assert.equal(r.totals.estimated, true);
+  await call('/fees', 'POST', { kind: 'bricklink', date: '2019-03', amount: 2.5 });
+  const { id } = await call('/fees', 'POST', { kind: 'other', date: '2019-03-20', label: 'Mailers', amount: 8 });
+  r = await call('/fees?year=2019');
+  assert.equal(r.months[2].bricklink, 2.5, 'the bill replaces the estimate');
+  assert.equal(r.totals.total, 17.5);
+  assert.equal((await call('/export.json')).fees.length, 2, 'backups include fees');
+  await call(`/fees/${id}`, 'DELETE');
+  assert.equal((await call('/fees?year=2019')).totals.total, 9.5);
+  assert.equal((await call('/fees/rates', 'PUT', { payment_pct: 2.99 })).payment_fixed, 0.49);
 });

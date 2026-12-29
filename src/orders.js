@@ -39,7 +39,7 @@ export function tracking(no, carrier) {
 }
 
 // ---------------------------------------------------------------- reading and writing
-const ORDER_FIELDS = ['direction', 'platform', 'order_no', 'external_id', 'status', 'name', 'address', 'email', 'ordered_at', 'shipped_at', 'delivered_at', 'carrier', 'tracking_no', 'shipping_cost', 'total', 'notes'];
+const ORDER_FIELDS = ['direction', 'platform', 'order_no', 'external_id', 'status', 'name', 'address', 'email', 'ordered_at', 'shipped_at', 'delivered_at', 'carrier', 'tracking_no', 'shipping_cost', 'total', 'notes', 'fee_platform', 'fee_payment', 'payment_method'];
 const LINE_FIELDS = ['item_id', 'kind', 'item_no', 'name', 'color_id', 'color_name', 'condition', 'qty', 'unit_price', 'image_url'];
 
 function lineView(l) {
@@ -62,6 +62,7 @@ export function getOrder(id) {
     pieces: items.reduce((a, l) => a + l.qty, 0),
     picked: items.filter((l) => l.picked).length,
     tracking: tracking(o.tracking_no, o.carrier),
+    fees: orderFees({ ...o, subtotal }),
     steps: o.direction === 'purchase' ? PURCHASE_STEPS : SALE_STEPS,
   };
 }
@@ -208,10 +209,11 @@ async function syncOrders() {
     const list = await api.bricklinkOrders(dir);
     for (const s of list || []) {
       const ext = String(s.order_id);
-      const known = db.get("SELECT id, status, stock_done FROM orders WHERE platform = 'BrickLink' AND external_id = ?", ext);
+      const known = db.get("SELECT id, status, stock_done, payment_method FROM orders WHERE platform = 'BrickLink' AND external_id = ?", ext);
       let status = BL_STATUS[s.status] || 'pending';
       if (direction === 'purchase') status = status === 'shipped' ? 'shipped' : status === 'delivered' ? 'received' : status === 'cancelled' ? 'cancelled' : 'ordered';
       if (known) {
+        if (s.payment?.method && !known.payment_method) db.run('UPDATE orders SET payment_method = ? WHERE id = ?', s.payment.method, known.id);
         // Keep later progress made in BrickVault (for example after you pressed Shipped).
         // An order you cancelled here stays cancelled.
         const steps = direction === 'purchase' ? PURCHASE_STEPS : SALE_STEPS;
@@ -250,6 +252,7 @@ async function syncOrders() {
         email: order.buyer_email || null,
         ordered_at: String(s.date_ordered || '').slice(0, 10) || null,
         tracking_no: order.shipping?.tracking_no || null,
+        payment_method: order.payment?.method || null,
         shipping_cost: Number(order.cost?.shipping) || null, total: Number(order.cost?.grand_total) || null,
         items: lines,
       });
@@ -422,3 +425,73 @@ export function salesByDay(days = 30) {
   const open = db.get("SELECT COUNT(*) n FROM orders WHERE direction = 'sale' AND status IN ('pending','paid','packed')").n;
   return { days: out, to_ship: open };
 }
+
+// ---------------------------------------------------------------- fees
+const cents = (n) => Math.round(n * 100) / 100;
+export const feeRates = () => ({ payment_pct: 3.49, payment_fixed: 0.49, ...(getSetting('fee_rates', null) || {}) });
+export function saveFeeRates(b) {
+  const next = feeRates();
+  for (const k of Object.keys(next)) if (b[k] !== undefined && b[k] !== '' && Number(b[k]) >= 0) next[k] = Number(b[k]);
+  setSetting('fee_rates', next);
+  return next;
+}
+
+/** BrickLink's fee on one order's pieces: 3% up to $500, 2% of the next $500, 1% after that (bricklink.com/help.asp?helpID=38). */
+export const bricklinkFee = (n) => cents(Math.min(n, 500) * 0.03 + Math.min(Math.max(n - 500, 0), 500) * 0.02 + Math.max(n - 1000, 0) * 0.01);
+
+/** What one sale cost in fees. What you typed in wins; otherwise it's an estimate. Null for purchases and orders not paid yet. */
+export function orderFees(o, rates = feeRates()) {
+  if (o.direction !== 'sale' || ['pending', 'cancelled'].includes(o.status)) return null;
+  const total = Number(o.total) || o.subtotal || 0;
+  const byHand = /cash|che(ck|que)|money order|bank|iban|wire/i.test(o.payment_method || '');
+  const online = o.payment_method ? !byHand : o.platform === 'BrickLink';
+  const platform = o.fee_platform ?? (o.platform === 'BrickLink' ? bricklinkFee(o.subtotal || 0) : 0);
+  const payment = o.fee_payment ?? (online && total ? cents(total * rates.payment_pct / 100 + rates.payment_fixed) : 0);
+  return {
+    platform, payment, total: cents(platform + payment), kept: cents(total - platform - payment),
+    platform_estimated: o.fee_platform == null && platform > 0, payment_estimated: o.fee_payment == null && payment > 0,
+  };
+}
+
+/** A year of fees by month. A month's real bill replaces the estimates it covers, so nothing counts twice. */
+export function feeReport(year) {
+  const rates = feeRates();
+  const day = 'COALESCE(o.ordered_at, o.created_at)';
+  const years = db.all(`SELECT DISTINCT y FROM (SELECT substr(${day}, 1, 4) y FROM orders o WHERE o.direction = 'sale' UNION SELECT substr(date, 1, 4) FROM fees) WHERE y IS NOT NULL ORDER BY y DESC`).map((r) => Number(r.y));
+  const now = new Date().getFullYear();
+  if (!years.includes(now)) years.unshift(now);
+  const y = /^\d{4}$/.test(String(year)) ? Number(year) : now;
+  const months = Array.from({ length: 12 }, (_, i) => ({ month: `${y}-${String(i + 1).padStart(2, '0')}`, orders: 0, sales: 0, bricklink: 0, payment: 0, other: 0, bricklink_estimated: false, payment_estimated: false }));
+  const at = (d) => months[Number(String(d).slice(5, 7)) - 1];
+  const rows = db.all(`SELECT o.*, ${day} day, (SELECT COALESCE(SUM(qty * COALESCE(unit_price,0)),0) FROM order_items l WHERE l.order_id = o.id) subtotal
+    FROM orders o WHERE o.direction = 'sale' AND substr(${day}, 1, 4) = ?`, String(y));
+  for (const o of rows) {
+    const f = orderFees(o, rates); const m = at(o.day);
+    if (!f || !m) continue;
+    m.orders += 1; m.sales += Number(o.total) || o.subtotal || 0; m.payment += f.payment;
+    m[o.platform === 'BrickLink' ? 'bricklink' : 'other'] += f.platform;
+    if (o.platform === 'BrickLink' && f.platform_estimated) m.bricklink_estimated = true;
+    if (f.payment_estimated) m.payment_estimated = true;
+  }
+  const entries = db.all('SELECT * FROM fees WHERE substr(date, 1, 4) = ? ORDER BY date DESC, id DESC', String(y));
+  for (const kind of ['bricklink', 'payment']) {
+    for (const m of months) {
+      const bills = entries.filter((e) => e.kind === kind && e.date.startsWith(m.month));
+      if (bills.length) { m[kind] = bills.reduce((a, e) => a + e.amount, 0); m[`${kind}_estimated`] = false; }
+    }
+  }
+  for (const e of entries) if (e.kind === 'other' && at(e.date)) at(e.date).other += e.amount;
+  for (const m of months) { for (const k of ['sales', 'bricklink', 'payment', 'other']) m[k] = cents(m[k]); m.total = cents(m.bricklink + m.payment + m.other); }
+  const sum = (k) => cents(months.reduce((a, m) => a + m[k], 0));
+  const totals = Object.fromEntries(['orders', 'sales', 'bricklink', 'payment', 'other', 'total'].map((k) => [k, sum(k)]));
+  return { year: y, years, rates, totals: { ...totals, kept: cents(totals.sales - totals.total), estimated: months.some((m) => m.bricklink_estimated || m.payment_estimated) }, months, entries };
+}
+
+export function addFee(b) {
+  const amount = Number(b.amount);
+  if (!(amount > 0)) throw Object.assign(new Error('Type how much the fee was.'), { status: 400 });
+  const date = /^\d{4}-(0[1-9]|1[0-2])(-\d{2})?$/.test(b.date || '') ? (b.date.length === 7 ? `${b.date}-01` : b.date) : new Date().toISOString().slice(0, 10);
+  const kind = ['bricklink', 'payment'].includes(b.kind) ? b.kind : 'other';
+  return { id: db.run('INSERT INTO fees(date, kind, label, amount) VALUES(?,?,?,?)', date, kind, String(b.label || '').trim().slice(0, 100) || null, cents(amount)).lastInsertRowid };
+}
+export const deleteFee = (id) => db.run('DELETE FROM fees WHERE id = ?', id);

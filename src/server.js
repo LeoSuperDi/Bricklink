@@ -6,7 +6,10 @@ import fs from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { initDb, db, hydrate, getSetting, setSetting, isSecretKey, logActivity, flush } from './db.js';
+import { initDb, db, hydrate, getSetting, setSetting, isSecretKey, logActivity, flush, vaultStatus, vaultStart, vaultConfirm, vaultNewCode } from './db.js';
+import { lockBackup, openBackup } from './vault.js';
+import * as paypal from './paypal.js';
+import * as files from './files.js';
 import { COLORS, colorGroups, colorById, colorByName, inferCategory, commonPartName, COLOR_FAMILIES, SIZE_CLASSES, BROAD_GROUPS, MINIFIG_TYPES } from './catalog.js';
 import { CONDITIONS } from './organizer.js';
 import { STRATEGIES, activeStrategy, suggestLocation, applyPlacement, planReorganize, applyReorganize, unitPath, adviseStrategies, pileReport, takeOut, PILE_BY, pileSettings } from './organizer.js';
@@ -15,7 +18,7 @@ import { SHEETS, stickerList, stickersPdf, renameToNumbers } from './stickers.js
 import * as orders from './orders.js';
 import * as store from './store.js';
 import * as autosync from './autosync.js';
-import { cachedImage, savePhoto, photoFile, removePhoto } from './images.js';
+import { cachedImage, savePhoto, photoFile, removePhoto, readPhoto } from './images.js';
 import { rememberBrickLink, colorsFor, catalogFind, catalogResolve, catalogSearch, catalogStats, importBrickLink, clearBrickLink, warmCatalog } from './partsdb.js';
 import { chat, resetChat, analyzePhoto, designStorage, previewPlan } from './claude.js';
 
@@ -156,8 +159,22 @@ function colorList() {
 
 function maskSecret(v) { return v ? `••••${String(v).slice(-4)}` : ''; }
 
-export function createApp() {
+export function createApp({ token = null } = {}) {
   const app = express();
+  app.disable('x-powered-by');
+  // Only BrickVault's own window may talk to it: not other web pages, and (in the Mac app) not other programs.
+  app.use((req, res, next) => {
+    const host = String(req.headers.host || '');
+    const origin = req.headers.origin;
+    const ok = /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host)
+      && (!origin || origin === `http://${host}`)
+      && (!req.headers['sec-fetch-site'] || ['same-origin', 'none'].includes(req.headers['sec-fetch-site']) || !req.path.startsWith('/api'))
+      && (!token || req.headers['x-brickvault'] === token);
+    if (!ok) return res.status(403).json({ error: 'Not allowed' });
+    res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Cross-Origin-Resource-Policy': 'same-origin' });
+    if (req.path.startsWith('/api')) res.set('Cache-Control', 'no-store');
+    next();
+  });
   app.use(express.json({ limit: '25mb' }));
   app.use(express.static(path.join(here, '..', 'public')));
 
@@ -306,7 +323,7 @@ export function createApp() {
   app.get('/api/items/:id/photo', (req, res) => {
     const f = photoFile(req.params.id);
     if (!f) return res.status(404).end();
-    res.set('Cache-Control', 'no-cache').sendFile(f);
+    res.set('Cache-Control', 'no-store').type(path.extname(f)).send(readPhoto(f));
   });
   app.post('/api/items/:id/photo', upload.single('image'), (req, res) => {
     if (!req.file) return res.status(400).json({ error: 'No photo uploaded' });
@@ -351,6 +368,10 @@ export function createApp() {
     return { location: getItem(r.id)?.location || null, reason: r.suggestion?.reason || null };
   };
   app.get('/api/sales', (req, res) => res.json(orders.salesByDay(Math.min(90, Math.max(1, parseInt(req.query.days, 10) || 30)))));
+  app.get('/api/fees', (req, res) => res.json(orders.feeReport(req.query.year)));
+  app.post('/api/fees', (req, res) => res.json(orders.addFee(req.body || {})));
+  app.put('/api/fees/rates', (req, res) => res.json(orders.saveFeeRates(req.body || {})));
+  app.delete('/api/fees/:id', (req, res) => { orders.deleteFee(req.params.id); res.json({ ok: true }); });
   app.get('/api/orders', (req, res) => res.json(orders.listOrders({ direction: req.query.direction, status: req.query.status })));
   // ---------- your BrickLink store ----------
   const storeAdd = (b) => { const r = addAndPlace(b); return { item: getItem(r.id) }; };
@@ -534,10 +555,12 @@ export function createApp() {
 
   // Create a cabinet with a grid of drawers (e.g. 4 rows × 8 = A1..D8).
   app.post('/api/storage/bulk', (req, res) => {
-    const b = req.body || {};
+    res.json({ ids: addCabinet(req.body || {}) });
+  });
+  function addCabinet(b) {
     const rows = Math.min(Math.max(Number(b.rows) || 1, 1), 26);
     const cols = Math.min(Math.max(Number(b.cols) || 1, 1), 50);
-    const ids = db.transaction(() => {
+    return db.transaction(() => {
       const parent = db.run('INSERT INTO storage_units(name,type,accepts,sort_order,strategy,rule,is_damaged_bin) VALUES(?,?,?,?,?,?,?)',
         b.name || 'Cabinet', b.type || 'cabinet', b.accepts || 'parts', Number(b.sort_order) || 0,
         STRATEGIES[b.strategy] ? b.strategy : null, b.rule && Object.keys(b.rule).length ? JSON.stringify(b.rule) : null, b.is_damaged_bin ? 1 : 0).lastInsertRowid;
@@ -552,8 +575,7 @@ export function createApp() {
       }
       return out;
     });
-    res.json({ ids });
-  });
+  }
 
   app.put('/api/storage/:id', (req, res) => {
     const b = req.body || {};
@@ -603,15 +625,20 @@ export function createApp() {
     res.json(r);
   });
 
-  app.post('/api/organize/design', ah(async (req, res) => res.json(await designStorage(String(req.body?.goals || '').slice(0, 1000)))));
+  app.post('/api/organize/design', ah(async (req, res) => {
+    const current = Array.isArray(req.body?.current?.groups) ? req.body.current : null;
+    res.json(await designStorage(String(req.body?.goals || '').slice(0, 3000), current));
+  }));
   app.get('/api/organize/custom', (req, res) => { const p = getSetting('custom_plan', null); res.json(p ? { ...p, preview: previewPlan(p) } : null); });
   app.put('/api/organize/custom', (req, res) => {
     const p = req.body || {};
     if (!Array.isArray(p.groups) || !p.groups.length) return res.status(400).json({ error: 'The plan has no groups.' });
-    const { preview, ...plan } = p;
+    const { preview, cabinets = [], ...plan } = p;
+    // Cabinets you described are added once, when you say yes to the plan.
+    for (const c of cabinets) addCabinet({ name: c.name, type: c.type, accepts: c.holds, rows: c.rows, cols: c.cols, capacity: c.capacity, is_damaged_bin: c.damaged_only });
     setSetting('custom_plan', plan);
     logActivity('organize', `Saved Claude's storage plan (${plan.groups.length} groups)`);
-    res.json({ ok: true });
+    res.json({ ok: true, added: cabinets.length });
   });
   app.get('/api/organize/plan', (req, res) => {
     const s = STRATEGIES[req.query.strategy] ? req.query.strategy : activeStrategy();
@@ -668,17 +695,46 @@ export function createApp() {
   // ---------- activity, export, import ----------
   app.get('/api/activity', (req, res) => res.json(db.all('SELECT * FROM activity ORDER BY id DESC LIMIT 200')));
 
-  app.get('/api/export.json', (req, res) => {
-    res.setHeader('Content-Disposition', 'attachment; filename="brickvault-export.json"');
-    res.json({
+  const everything = () => ({
       exported_at: new Date().toISOString(), version: 1,
       storage_units: db.all('SELECT * FROM storage_units'), items: db.all('SELECT * FROM items'),
       wishlist: db.all('SELECT * FROM wishlist'), price_history: db.all('SELECT * FROM price_history'),
       portfolio_snapshots: db.all('SELECT * FROM portfolio_snapshots'),
       orders: db.all('SELECT * FROM orders'), order_items: db.all('SELECT * FROM order_items'),
       listings: db.all('SELECT * FROM listings'), market_prices: db.all('SELECT * FROM market_prices'),
-    });
+      fees: db.all('SELECT * FROM fees'),
   });
+  app.get('/api/export.json', (req, res) => {
+    res.setHeader('Content-Disposition', 'attachment; filename="brickvault-export.json"');
+    res.json(everything());
+  });
+  // The same backup, locked with a password you choose.
+  app.post('/api/export/locked', (req, res) => {
+    res.setHeader('Content-Disposition', 'attachment; filename="brickvault-backup-locked.json"');
+    res.json(lockBackup(everything(), req.body?.password));
+  });
+
+  // ---------- files on this Mac ----------
+  app.get('/api/files', (req, res) => res.json({ ...files.filesReport(), can_open: !!desktop?.openFolder }));
+  app.post('/api/files/open', (req, res) => { desktop?.openFolder?.(files.filesReport().folder); res.json({ opened: !!desktop?.openFolder }); });
+  app.delete('/api/files/pictures', (req, res) => res.json(files.clearPictures()));
+  app.delete('/api/files/leftovers', (req, res) => res.json(files.clearLeftovers()));
+  app.post('/api/files/backups', (req, res) => res.json(files.backupNow()));
+  app.post('/api/files/backups/:name/restore', (req, res) => {
+    if (autosync.status().running) return res.status(409).json({ error: 'BrickLink is syncing. Try again in a minute.' });
+    files.restoreBackup(req.params.name); res.json({ ok: true });
+  });
+  app.delete('/api/files/backups/:name', (req, res) => { files.deleteBackup(req.params.name); res.json({ ok: true }); });
+
+  // ---------- encryption and PayPal ----------
+  app.get('/api/vault', (req, res) => res.json(vaultStatus()));
+  app.post('/api/vault/start', (req, res) => res.json(vaultStart()));
+  app.post('/api/vault/confirm', (req, res) => res.json(vaultConfirm(req.body?.code)));
+  app.post('/api/vault/new-code', (req, res) => res.json(vaultNewCode(req.body?.code)));
+  app.get('/api/paypal', (req, res) => res.json(paypal.paypalStatus()));
+  app.post('/api/paypal/connect', ah(async (req, res) => res.json(await paypal.connectPaypal(req.body))));
+  app.post('/api/paypal/sync', ah(async (req, res) => res.json(await paypal.syncPaypal())));
+  app.delete('/api/paypal', (req, res) => res.json(paypal.disconnectPaypal()));
 
   app.get('/api/export.csv', (req, res) => {
     const rows = db.all('SELECT * FROM items ORDER BY kind, item_no').map((i) => ({ ...i, location: i.storage_id ? unitPath(i.storage_id) : '' }));
@@ -704,13 +760,16 @@ export function createApp() {
   });
 
   app.post('/api/import', (req, res) => {
-    const data = req.body || {};
-    if (!Array.isArray(data.items)) return res.status(400).json({ error: 'Not a BrickVault export file' });
+    let data = req.body || {};
+    if (data.brickvault_locked) data = { ...openBackup(data, data.password), replace: data.replace };
+    if (!Array.isArray(data.items)) return res.status(400).json({ error: 'That isn’t a BrickVault backup file.' });
+    if (autosync.status().running) return res.status(409).json({ error: 'BrickLink is syncing. Try again in a minute.' });
+    files.backupNow('before'); // so it can be undone
     // Only columns the table really has: the file's keys go into the SQL.
     const known = (table) => { const c = new Set(db.all(`PRAGMA table_info(${table})`).map((x) => x.name)); return (row) => Object.keys(row).filter((k) => c.has(k)); };
     const orderCols = known('orders'); const lineCols = known('order_items'); const listingCols = known('listings'); const marketCols = known('market_prices');
     db.transaction(() => {
-      if (data.replace) { db.run('DELETE FROM listings'); db.run('DELETE FROM orders'); db.run('DELETE FROM items'); db.run('DELETE FROM storage_units'); db.run('DELETE FROM wishlist'); }
+      if (data.replace) { db.run('DELETE FROM listings'); db.run('DELETE FROM orders'); if (Array.isArray(data.fees)) db.run('DELETE FROM fees'); db.run('DELETE FROM items'); db.run('DELETE FROM storage_units'); db.run('DELETE FROM wishlist'); }
       const idMap = new Map();
       const itemMap = new Map();
       const units = [...(data.storage_units || [])].sort((a, b) => (a.parent_id ? 1 : 0) - (b.parent_id ? 1 : 0) || a.id - b.id);
@@ -757,11 +816,15 @@ export function createApp() {
         const cols = marketCols(rest);
         db.run(`INSERT INTO market_prices(${cols.join(',')}) VALUES(${cols.map(() => '?').join(',')}) ON CONFLICT DO NOTHING`, ...cols.map((c) => rest[c]));
       }
+      for (const f of data.fees || []) {
+        if (f.date && Number(f.amount)) db.run('INSERT INTO fees(date, kind, label, amount) VALUES(?,?,?,?)', f.date, f.kind || 'other', f.label ?? null, Number(f.amount));
+      }
       for (const w of data.wishlist || []) {
         db.run('INSERT INTO wishlist(kind,item_no,name,image_url,target_price,current_price,retail_price,retiring,notes) VALUES(?,?,?,?,?,?,?,?,?)',
           w.kind, w.item_no, w.name, w.image_url, w.target_price, w.current_price, w.retail_price, w.retiring, w.notes);
       }
     });
+    setSetting('store_synced_once', false); // nothing goes to BrickLink until you've checked it
     logActivity('import', `Imported ${data.items.length} items`);
     res.json({ ok: true, items: data.items.length });
   });
@@ -779,14 +842,14 @@ export function createApp() {
 // Things only the desktop app can do (set by electron/main.js), such as opening BrickLink in its own window.
 let desktop = null;
 
-export async function startServer({ port = Number(process.env.PORT) || 4321, host = '127.0.0.1', dataDir, codec, desktop: hooks = null, scheduler = !process.env.BRICKVAULT_NO_SCHEDULER } = {}) {
+export async function startServer({ port = Number(process.env.PORT) || 4321, host = '127.0.0.1', dataDir, codec, recoveryCode = process.env.BRICKVAULT_RECOVERY_CODE, token = null, desktop: hooks = null, scheduler = !process.env.BRICKVAULT_NO_SCHEDULER } = {}) {
   desktop = hooks;
-  await initDb({ dataDir, codec });
+  await initDb({ dataDir, codec, recoveryCode });
   for (const i of db.all("SELECT id FROM items WHERE kind = 'part' AND color_id IS NOT NULL AND image_url LIKE 'https://img.bricklink.com/ItemImage/P%'")) matchPicture(i.id);
   // The same for pieces in orders.
   db.run(`UPDATE order_items SET image_url = 'https://img.bricklink.com/ItemImage/PN/' || CAST(color_id AS INTEGER) || '/' || item_no || '.png'
     WHERE kind = 'part' AND color_id IS NOT NULL AND image_url LIKE 'https://img.bricklink.com/ItemImage/PN/0/%'`);
-  const app = createApp();
+  const app = createApp({ token });
   return new Promise((resolve, reject) => {
     // Express 5 calls back with the error when listening fails (e.g. the port is already in use).
     const server = app.listen(port, host, (err) => {
@@ -795,7 +858,9 @@ export async function startServer({ port = Number(process.env.PORT) || 4321, hos
       // While the app is open: prices once a day, and BrickLink kept in step (see autosync.js).
       const daily = () => store.dailyRun(() => orders.syncBrickLink()).catch((e) => logActivity('store', `Daily store update stopped: ${e.message}`));
       const sync = () => autosync.tick().catch((e) => logActivity('store', `BrickLink sync stopped: ${e.message}`));
-      const timers = scheduler ? [setTimeout(sync, 5 * 1000), setInterval(sync, 60 * 1000), setTimeout(daily, 90 * 1000), setInterval(daily, 30 * 60 * 1000)] : [];
+      const pay = () => paypal.paypalDaily().catch((e) => logActivity('paypal', `PayPal check stopped: ${e.message}`));
+      const backup = () => { try { files.dailyBackup(); } catch (e) { logActivity('backup', `Daily backup failed: ${e.message}`); } };
+      const timers = scheduler ? [setTimeout(sync, 5 * 1000), setInterval(sync, 60 * 1000), setTimeout(daily, 90 * 1000), setInterval(daily, 30 * 60 * 1000), setTimeout(pay, 120 * 1000), setInterval(pay, 60 * 60 * 1000), setTimeout(backup, 3000), setInterval(backup, 60 * 60 * 1000)] : [];
       if (scheduler) timers.push(setTimeout(() => warmCatalog().catch(() => {}), 300));
       for (const t of timers) t.unref?.();
       resolve({ server, port: p, url: `http://${host}:${p}`, close: () => { for (const t of timers) clearTimeout(t); flush(); server.close(); } });

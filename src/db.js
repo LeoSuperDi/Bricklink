@@ -6,12 +6,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
+import { seal, open, newKey, newRecoveryCode, cleanCode, makeHeader, keyFromKeychain, keyFromCode, isLockedFile, readHeader, readLocked, writeLocked, sealBlob, openBlob, isBlob } from './vault.js';
+
 const require = createRequire(import.meta.url);
 
 let SQL;
 let raw;
 let dbFile;
 let saveTimer = null;
+let vaultKey = null; // set while the data on disk is encrypted
+let vaultHeader = null;
+let pendingCode = null;
 let secretCodec = null; // { encrypt(str)->str, decrypt(str)->str } from Electron safeStorage
 
 const SCHEMA = `
@@ -109,6 +114,15 @@ CREATE TABLE IF NOT EXISTS order_items (
   picked INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_items_storage ON items(storage_id);
+
+-- Fees you typed in: a month's real bill from BrickLink or PayPal, or anything else you paid.
+CREATE TABLE IF NOT EXISTS fees (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'other',
+  label TEXT,
+  amount REAL NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS price_history (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -213,14 +227,37 @@ BEGIN
 END;
 `;
 
-export async function initDb({ dataDir, codec } = {}) {
+export async function initDb({ dataDir, codec, recoveryCode } = {}) {
   const dir = dataDir || process.env.BRICKVAULT_DATA || path.resolve('data');
   fs.mkdirSync(dir, { recursive: true });
   dbFile = path.join(dir, 'brickvault.sqlite');
   secretCodec = codec || null;
   const wasmPath = require.resolve('sql.js/dist/sql-wasm.wasm');
   SQL = await initSqlJs({ wasmBinary: fs.readFileSync(wasmPath) });
-  raw = fs.existsSync(dbFile) ? new SQL.Database(fs.readFileSync(dbFile)) : new SQL.Database();
+  let bytes = fs.existsSync(dbFile) ? fs.readFileSync(dbFile) : null;
+  vaultKey = null; vaultHeader = null; pendingCode = null;
+  if (bytes && isLockedFile(bytes)) {
+    vaultHeader = readHeader(bytes);
+    vaultKey = codec && vaultHeader.keychain ? keyFromKeychain(vaultHeader, codec) : null;
+    if (!vaultKey && recoveryCode) {
+      vaultKey = keyFromCode(vaultHeader, recoveryCode);
+      // Opened with the code: let this Mac's Keychain open it next time.
+      if (vaultKey && codec) try { vaultHeader = { ...vaultHeader, keychain: codec.encrypt(vaultKey.toString('base64')) }; } catch { /* asks for the code again next time */ }
+    }
+    // Nothing is written until the data has been opened, so a wrong code can never harm it.
+    if (!vaultKey) throw Object.assign(new Error('BrickVault’s data is locked. It needs your recovery code.'), { locked: true });
+    bytes = readLocked(bytes, vaultKey);
+  }
+  finishPhotos(dir);
+  raw = openRaw(bytes);
+  lockSnapshots();
+  flush();
+  return dbFile;
+}
+
+/** A database with today's tables, whatever version of BrickVault made it. */
+function openRaw(bytes) {
+  const raw = bytes ? new SQL.Database(bytes) : new SQL.Database();
   raw.run('PRAGMA foreign_keys = ON;');
   raw.exec(SCHEMA);
   // Migrations for databases made by older versions.
@@ -230,8 +267,10 @@ export async function initDb({ dataDir, codec } = {}) {
   for (const [c, t] of [['six_avg', 'REAL'], ['recent_avg', 'REAL'], ['recent_sales', 'INTEGER'], ['used_recent', 'INTEGER']]) {
     if (!cols('market_prices').includes(c)) raw.run(`ALTER TABLE market_prices ADD COLUMN ${c} ${t}`);
   }
-  flush();
-  return dbFile;
+  for (const [c, t] of [['fee_platform', 'REAL'], ['fee_payment', 'REAL'], ['payment_method', 'TEXT'], ['payment_ref', 'TEXT']]) {
+    if (!cols('orders').includes(c)) raw.run(`ALTER TABLE orders ADD COLUMN ${c} ${t}`);
+  }
+  return raw;
 }
 
 export function dataFile() { return dbFile; }
@@ -244,12 +283,117 @@ function scheduleSave() {
 export function flush() {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   if (!raw || !dbFile) return;
-  const tmp = dbFile + '.tmp';
-  fs.writeFileSync(tmp, Buffer.from(raw.export()));
-  fs.renameSync(tmp, dbFile);
+  const data = Buffer.from(raw.export());
+  writeSafely(dbFile, vaultKey ? writeLocked(vaultHeader, vaultKey, data) : data);
   // export() resets this pragma in sql.js
   raw.run('PRAGMA foreign_keys = ON;');
 }
+
+// Written next to the old file and swapped in only once it is really on the disk. Only your Mac user can read it.
+function writeSafely(file, data) {
+  const tmp = file + '.tmp';
+  const fd = fs.openSync(tmp, 'w', 0o600);
+  try { fs.fchmodSync(fd, 0o600); fs.writeFileSync(fd, data); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, file);
+}
+
+// ---------------------------------------------------------------- encryption
+export const vaultStatus = () => ({ available: !!secretCodec, encrypted: !!vaultKey });
+/** Step 1: a recovery code to write down. Nothing is encrypted yet. */
+export function vaultStart() {
+  if (vaultKey) throw Object.assign(new Error('Your data is already encrypted.'), { status: 400 });
+  if (!secretCodec) throw Object.assign(new Error('Encryption needs the BrickVault Mac app.'), { status: 400 });
+  pendingCode = newRecoveryCode();
+  return { code: pendingCode };
+}
+/** Step 2: they typed the code back, so they have it. Encrypts everything, and checks it opens both ways before the old file goes. */
+export function vaultConfirm(code) {
+  if (vaultKey || !pendingCode) throw Object.assign(new Error('Start again to get a recovery code.'), { status: 400 });
+  if (cleanCode(code) !== cleanCode(pendingCode)) throw Object.assign(new Error('That isn’t the code shown. Check it and type it again.'), { status: 400 });
+  useKey(newKey(), pendingCode);
+  pendingCode = null;
+  logActivity('security', 'Turned on encryption');
+  flush();
+  return vaultStatus();
+}
+/** A new code, for when the old one is lost or someone saw it. The old one stops working once this is confirmed. */
+export function vaultNewCode(code) {
+  if (!vaultKey) throw Object.assign(new Error('Turn on encryption first.'), { status: 400 });
+  if (!code) { pendingCode = newRecoveryCode(); return { code: pendingCode }; }
+  if (!pendingCode || cleanCode(code) !== cleanCode(pendingCode)) throw Object.assign(new Error('That isn’t the code shown. Check it and type it again.'), { status: 400 });
+  useKey(newKey(), pendingCode); // a new key too, so the old code opens nothing written from now on
+  pendingCode = null;
+  logActivity('security', 'Changed the recovery code');
+  flush();
+  return vaultStatus();
+}
+/** Quit half way through encrypting the photos: keep the copy this key opens. */
+function finishPhotos(dir) {
+  const d = path.join(dir, 'photos');
+  if (!fs.existsSync(d)) return;
+  for (const f of fs.readdirSync(d).filter((x) => x.endsWith('.new'))) {
+    const p = path.join(d, f);
+    try { if (!vaultKey) throw new Error('not encrypted'); openBlob(vaultKey, fs.readFileSync(p)); fs.renameSync(p, p.slice(0, -4)); } catch { fs.rmSync(p, { force: true }); }
+  }
+}
+function useKey(key, code) {
+  const header = makeHeader(key, code, secretCodec);
+  const data = Buffer.from(raw.export());
+  raw.run('PRAGMA foreign_keys = ON;');
+  const file = writeLocked(header, key, data);
+  const byChain = keyFromKeychain(header, secretCodec); const byCode = keyFromCode(header, code);
+  if (!byChain || !byCode || !readLocked(file, byChain).equals(data) || !readLocked(file, byCode).equals(data)) {
+    throw Object.assign(new Error('Encryption didn’t pass its own check, so nothing was changed.'), { status: 500 });
+  }
+  const oldKey = vaultKey;
+  const secrets = Object.fromEntries([...SECRET_KEYS].map((k) => [k, getSetting(k)]));
+  // Photos first, each one under both keys' reach until the data file holds the new key.
+  const dir = path.join(path.dirname(dbFile), 'photos');
+  const photos = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^\d+-\d+\.\w+$/.test(f)).map((f) => path.join(dir, f)) : [];
+  const next = photos.map((f) => { const b = fs.readFileSync(f); return [f, sealBlob(key, isBlob(b) ? openBlob(oldKey, b) : b)]; });
+  for (const [f, b] of next) writeSafely(`${f}.new`, b);
+  vaultKey = key; vaultHeader = header;
+  for (const [k, v] of Object.entries(secrets)) if (v) setSetting(k, v);
+  flush();
+  for (const [f] of next) fs.renameSync(`${f}.new`, f);
+  lockSnapshots();
+}
+
+// ---------------------------------------------------------------- backups on this Mac (see files.js)
+export function saveSnapshot(file) { flush(); writeSafely(file, fs.readFileSync(dbFile)); }
+function readSnapshot(file) {
+  const b = fs.readFileSync(file);
+  if (!isLockedFile(b)) return b;
+  if (vaultKey) try { return readLocked(b, vaultKey); } catch { /* made with an earlier key */ }
+  const old = secretCodec && keyFromKeychain(readHeader(b), secretCodec);
+  if (!old) throw Object.assign(new Error('This backup can’t be opened with your key.'), { status: 400 });
+  return readLocked(b, old);
+}
+/** With encryption on, every backup is encrypted with the current key too. */
+function lockSnapshots() {
+  const dir = path.join(path.dirname(dbFile), 'backups');
+  if (!vaultKey || !fs.existsSync(dir)) return;
+  const top = JSON.stringify(vaultHeader.recovery);
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.sqlite')).map((x) => path.join(dir, x))) {
+    try {
+      const b = fs.readFileSync(f);
+      if (isLockedFile(b) && JSON.stringify(readHeader(b).recovery) === top) continue;
+      writeSafely(f, writeLocked(vaultHeader, vaultKey, readSnapshot(f)));
+    } catch { /* one that can't be opened stays as it is */ }
+  }
+}
+/** Swap in a backup. Your keys and connections stay as they are now. */
+export function restoreSnapshot(file, before) {
+  const next = openRaw(readSnapshot(file));
+  if (next.exec('PRAGMA integrity_check')[0]?.values[0][0] !== 'ok') throw Object.assign(new Error('This backup is damaged, so nothing was changed.'), { status: 400 });
+  before();
+  const secrets = Object.fromEntries([...SECRET_KEYS].map((k) => [k, getSetting(k)]));
+  const old = raw; raw = next; old.close();
+  for (const [k, v] of Object.entries(secrets)) setSetting(k, v);
+  flush();
+}
+export const protect = (buf) => (vaultKey ? sealBlob(vaultKey, buf) : buf);
+export const unprotect = (buf) => (isBlob(buf) ? openBlob(vaultKey, buf) : buf);
 
 const clean = (params) => params.map((p) => (p === undefined ? null : typeof p === 'boolean' ? (p ? 1 : 0) : p));
 
@@ -285,7 +429,7 @@ export const db = {
   },
 };
 
-const SECRET_KEYS = new Set(['anthropic_key',
+const SECRET_KEYS = new Set(['anthropic_key', 'paypal_client_id', 'paypal_secret',
   'bricklink_consumer_key', 'bricklink_consumer_secret', 'bricklink_token', 'bricklink_token_secret']);
 
 export function getSetting(key, fallback = null) {
@@ -293,7 +437,9 @@ export function getSetting(key, fallback = null) {
   if (!row) return fallback;
   let v;
   try { v = JSON.parse(row.value); } catch { return fallback; }
-  if (SECRET_KEYS.has(key) && v && typeof v === 'object' && v.enc) {
+  if (SECRET_KEYS.has(key) && v && typeof v === 'object' && v.box) {
+    try { v = open(vaultKey, Buffer.from(v.box, 'base64'), Buffer.from(key)).toString(); } catch { v = null; }
+  } else if (SECRET_KEYS.has(key) && v && typeof v === 'object' && v.enc) {
     try { v = secretCodec ? secretCodec.decrypt(v.enc) : null; } catch { v = null; }
   }
   return v ?? fallback;
@@ -301,7 +447,8 @@ export function getSetting(key, fallback = null) {
 
 export function setSetting(key, value) {
   let v = value;
-  if (SECRET_KEYS.has(key) && value && secretCodec) v = { enc: secretCodec.encrypt(String(value)) };
+  if (SECRET_KEYS.has(key) && value && vaultKey) v = { box: seal(vaultKey, Buffer.from(String(value)), Buffer.from(key)).toString('base64') };
+  else if (SECRET_KEYS.has(key) && value && secretCodec) v = { enc: secretCodec.encrypt(String(value)) };
   db.run('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     key, JSON.stringify(v));
 }

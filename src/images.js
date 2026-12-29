@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { dataFile, db } from './db.js';
+import { dataFile, db, protect, unprotect } from './db.js';
 
 const HOSTS = new Set(['img.bricklink.com', 'cdn.rebrickable.com', 'storage.googleapis.com', 'images.brickset.com']);
 const MISS_TTL = 3 * 24 * 3600 * 1000; // try a missing image again after 3 days
@@ -69,7 +69,7 @@ export function savePhoto(itemId, buffer, mimetype) {
   // The id comes from the URL: keep only its number so the file name stays inside the photos folder.
   const name = `${parseInt(itemId, 10) || 0}-${Date.now()}.${ext}`;
   removePhoto(itemId);
-  fs.writeFileSync(path.join(dir('photos'), name), buffer);
+  fs.writeFileSync(path.join(dir('photos'), name), protect(buffer), { mode: 0o600 });
   db.run("UPDATE items SET photo = ?, updated_at = datetime('now') WHERE id = ?", name, itemId);
   return name;
 }
@@ -80,6 +80,8 @@ export function photoFile(itemId) {
   const f = path.join(dir('photos'), path.basename(r.photo));
   return fs.existsSync(f) ? f : null;
 }
+
+export const readPhoto = (file) => unprotect(fs.readFileSync(file));
 
 export function removePhoto(itemId) {
   const f = photoFile(itemId);

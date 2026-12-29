@@ -691,8 +691,8 @@ export function adviseStrategies() {
   }).sort((a, b) => b.score - a.score);
 
   const tips = [];
-  if (figHeavy) tips.push('Most of your collection is minifigs. A good setup: complete figures in a display frame or case sorted as complete minifigs, one slot each, and loose parts in a drawer cabinet sorted by minifig part type. Set this up below under Different styles for different cabinets. If you haven\'t added storage yet, the Storage page has a sample setup for minifigs.');
-  if (tinyShare > 0.3 && drawers) tips.push(`${Math.round(tinyShare * 100)}% of your pieces are tiny (1 or 2 studs). Give them their own small-parts case: in Sorting style, set that case to take Size: Tiny and sort it by exact part.`);
+  if (figHeavy) tips.push('Most of your collection is minifigs. A good setup: complete figures in a display frame or case sorted as complete minifigs, one slot each, and loose parts in a drawer cabinet sorted by minifig part type. Set this up below under Give one cabinet its own rules. If you haven\'t added storage yet, the Storage page has a sample setup for minifigs.');
+  if (tinyShare > 0.3 && drawers) tips.push(`${Math.round(tinyShare * 100)}% of your pieces are tiny (1 or 2 studs). Give them their own small-parts case: in Storage, open Set up, choose Give one cabinet its own rules, and have that case take Size: Tiny, sorted by exact part.`);
   if (technicShare > 0.15) tips.push(`${Math.round(technicShare * 100)}% of your pieces are Technic. A separate cabinet for Technic, sorted by exact part, keeps pins and axles easy to find.`);
   if (items.some((i) => i.damaged) && !damagedAreaExists()) tips.push('You have damaged pieces but no damaged area. In Storage, add a repair bin, or mark a whole cabinet as the damaged area, so damaged pieces stay out of builds.');
   if (displayItems && !db.get("SELECT 1 FROM storage_units WHERE accepts IN ('sets','minifigs','any')")) tips.push('Add a shelf for sets or a case for minifigs, so they are not filed with loose parts.');

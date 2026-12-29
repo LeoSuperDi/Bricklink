@@ -1,6 +1,8 @@
 // BrickVault desktop shell: runs the local server inside the app and shows it in a native window.
 import { app, BrowserWindow, Menu, shell, safeStorage, session, dialog } from 'electron';
+import crypto from 'node:crypto';
 import { startServer } from '../src/server.js';
+import { askForCode } from '../src/unlock.js';
 import { checkForUpdates, startUpdateChecks } from './updater.js';
 
 let mainWindow = null;
@@ -8,9 +10,30 @@ let backend = null;
 
 // API keys are encrypted with the macOS Keychain (safeStorage) before they hit disk.
 const codec = {
-  encrypt: (s) => (safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(s).toString('base64') : Buffer.from(s).toString('base64')),
-  decrypt: (b64) => (safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(Buffer.from(b64, 'base64')) : Buffer.from(b64, 'base64').toString()),
+  encrypt: (s) => safeStorage.encryptString(s).toString('base64'),
+  decrypt: (b64) => safeStorage.decryptString(Buffer.from(b64, 'base64')),
 };
+
+// Opens your data. When the Keychain can't (a new Mac, or access was refused), asks for the recovery code.
+async function openBackend() {
+  const token = crypto.randomBytes(32).toString('hex'); // only this app's window knows it
+  const opts = { port: 0, dataDir: app.getPath('userData'), codec: safeStorage.isEncryptionAvailable() ? codec : null, token, desktop: { openFolder: (dir) => shell.openPath(dir) } };
+  let started;
+  try { started = await startServer(opts); } catch (e) {
+    if (!e.locked) throw e;
+    const ask = await askForCode(async (recoveryCode) => {
+      try { started = await startServer({ ...opts, recoveryCode }); return true; } catch (err) { if (err.locked) return false; throw err; }
+    });
+    const win = new BrowserWindow({ width: 720, height: 560, title: 'Unlock BrickVault', webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
+    win.loadURL(ask.url);
+    const closed = new Promise((r) => { win.once('closed', () => r('closed')); });
+    if (await Promise.race([ask.unlocked, closed]) === 'closed') { ask.close(); return null; }
+    ask.close();
+    setTimeout(() => { if (!win.isDestroyed()) win.close(); }, 500); // after the main window is up
+  }
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [`${started.url}/*`] }, (d, cb) => cb({ requestHeaders: { ...d.requestHeaders, 'x-brickvault': token } }));
+  return started;
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -83,7 +106,8 @@ app.on('second-instance', () => { if (mainWindow) { if (mainWindow.isMinimized()
 app.whenReady().then(async () => {
   try {
     const { dataFile } = await import('../src/db.js');
-    backend = await startServer({ port: 0, dataDir: app.getPath('userData'), codec });
+    backend = await openBackend();
+    if (!backend) { app.quit(); return; }
     backend.dataFile = dataFile();
   } catch (e) {
     dialog.showErrorBox('BrickVault could not start', String(e?.stack || e));

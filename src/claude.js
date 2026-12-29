@@ -339,6 +339,21 @@ const PLAN_SCHEMA = {
   properties: {
     summary: { type: 'string' },
     storage: { type: 'string' },
+    cabinets: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          name: { type: 'string' },
+          type: { type: 'string', enum: ['cabinet', 'case', 'tackle box', 'shelf unit', 'tub stack'] },
+          holds: { type: 'string', enum: ['parts', 'minifigs', 'sets', 'any'] },
+          rows: { type: 'integer' }, cols: { type: 'integer' },
+          capacity: { type: 'integer' },
+          damaged_only: { type: 'boolean' },
+        },
+        required: ['name', 'type', 'holds', 'rows', 'cols', 'capacity', 'damaged_only'],
+      },
+    },
     groups: {
       type: 'array',
       items: {
@@ -354,11 +369,14 @@ const PLAN_SCHEMA = {
     },
     tips: { type: 'array', items: { type: 'string' } },
   },
-  required: ['summary', 'storage', 'groups', 'tips'],
+  required: ['summary', 'storage', 'cabinets', 'groups', 'tips'],
 };
 
-/** Ask Claude to design a sorting plan from what you own, how many of each, and your drawers. */
-export async function designStorage(goals = '') {
+/**
+ * Ask Claude to set up storage the way the owner describes it, from what they own and their drawers.
+ * With `current` (a plan it made before), `goals` is what to change about it.
+ */
+export async function designStorage(goals = '', current = null) {
   const profile = inventoryProfile();
   const c = client();
   try {
@@ -370,19 +388,24 @@ export async function designStorage(goals = '') {
 
 Their inventory and storage, with piece counts (JSON):
 ${JSON.stringify(profile)}
-${goals ? `\nWhat they want: ${goals}\n` : ''}
+${current ? `\nThe plan you made for them (JSON):\n${JSON.stringify({ summary: current.summary, cabinets: current.cabinets || [], groups: current.groups })}\n\nWhat they said they wanted at first: ${current.asked || '(nothing)'}\nWhat they want changed now: ${goals}\nChange only what they ask for and what must follow from it. Return the whole plan.\n`
+    : goals ? `\nHow they want their storage, in their own words. This comes first: follow it even where you would do it differently.\n${goals}\n` : ''}
 How the plan works:
 - "groups" is an ordered list. Each piece goes to the FIRST group whose "match" fits it; put specific groups before broad ones, and end with a catch-all group whose match fields are all "".
 - match fields (use "" for "any"; values must be copied exactly from the names in the inventory data): kind (part|minifig|set|other), group (from by_group), category (from by_category), color_family (from by_color_family), color (from by_color), size (from by_size), minifig (from by_minifig_part), theme, condition (from by_condition), name_contains (a word in the part name).
 - "split" subdivides a group into one drawer per value: none, color, color_family, category, part (exact part number), size, minifig (minifig part type).
 - Size it to how many pieces they have: with typical_drawer_capacity and drawers_for_parts, aim for the total number of drawers (groups x their splits) to fit the drawers they have, with room to grow. Split a group only when it holds more than about one drawer's worth; merge small categories into a shared group so no drawer sits mostly empty. If they have no storage yet, suggest how many drawers to get in "storage".
+- "cabinets" is storage to ADD in the app: only what they say they have or want that is not already in the storage listed above. rows x cols is how it is laid out (a 44-drawer cabinet could be 11 rows x 4 cols; at most 26 rows and 50 cols). If they have several of the same, add each one with its own name. capacity is about how many pieces fit in one drawer, 0 if you can't tell. damaged_only is true for a place just for damaged pieces. Use [] when nothing is missing, and never invent storage they didn't mention: suggest it in "storage" instead.
+- Count the drawers in "cabinets" as theirs when sizing the plan.
 - They sell on BrickLink, so pieces should be quick to find by part and color when picking orders.
 - Keep group names short, like drawer labels ("Plates", "Minifig heads", "Technic pins").
-"summary": 1-2 plain sentences on the plan and why it fits their collection. "storage": what storage it needs. "tips": up to 4 short practical tips.` }],
+"summary": 1-2 plain sentences on how the plan does what they asked. If part of it isn't possible, say so here. "storage": what storage it needs. "tips": up to 4 short practical tips.` }],
     });
     if (response.stop_reason === 'refusal') throw Object.assign(new Error('Claude declined to design a plan.'), { status: 422 });
     const plan = parseJson(response, 'design a plan');
     if (!Array.isArray(plan.groups)) plan.groups = [];
+    plan.cabinets = (Array.isArray(plan.cabinets) ? plan.cabinets : []).slice(0, 20).map((b) => ({ ...b, name: String(b.name || 'Cabinet').slice(0, 60), rows: Math.min(26, Math.max(1, b.rows || 1)), cols: Math.min(50, Math.max(1, b.cols || 1)), capacity: Math.max(0, b.capacity || 0) }));
+    plan.asked = current ? [current.asked, goals].filter(Boolean).join('\n') : goals;
     return { ...plan, preview: previewPlan(plan), designed_at: new Date().toISOString() };
   } catch (e) { throw friendlyError(e); }
 }

@@ -6,8 +6,10 @@
 //  2. BrickLink's catalog that ships with the app (assets/catalog/bricklink.json.gz, built by
 //     scripts/build-bricklink.mjs from BrickLink's Catalog Download files), so BrickLink numbers
 //     like sw0002 or 3626cpb0300 are found exactly.
-//  3. The Rebrickable catalog that ships with the app (assets/catalog/catalog.json.gz, built by
-//     scripts/build-catalog.mjs), for anything BrickLink's files don't cover and for element ids.
+//  3. The Rebrickable catalog, for parts and sets BrickLink's files don't cover and for element ids: the copy
+//     that ships with the app (assets/catalog/catalog.json.gz) or today's (see dailycatalog.js), whichever is newer.
+// BrickLink is the one that's right. Rebrickable gives many parts numbers of its own (3626cpr0411), so what only
+// it has comes last in searches and is marked in the app, and its minifigures (fig-000123) are left out.
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -26,6 +28,7 @@ let base = null; // the shipped catalog
 let baseBL = null; // BrickLink's catalog as shipped: { built, part: [[no, name, category, year]], minifig: [...], set: [...] }
 let index = null; // { part: Map, minifig: Map, set: Map, element: Map, list: {part:[], ...} }
 let userFile = null;
+let version = 0; // goes up when your BrickLink items change
 
 const norm = (s) => String(s || '').toLowerCase().replace(/(\d)\s*x\s*(?=\d)/g, '$1x').replace(/\s+/g, ' ').trim();
 
@@ -66,6 +69,16 @@ function userCatalogPath() {
   return f ? path.join(path.dirname(f), 'bricklink-catalog.json') : null;
 }
 
+// Today's copy of the Rebrickable catalog, kept beside the database.
+function dailyPath() {
+  const f = dataFile();
+  return f ? path.join(path.dirname(f), 'catalog-daily.json.gz') : null;
+}
+const builtOn = (text) => /"built":"([\d-]+)"/.exec(text.slice(0, 200))?.[1] || '';
+/** The newer of the shipped catalog and today's, as text. */
+const newest = (texts) => texts.filter(Boolean).sort((a, b) => builtOn(b).localeCompare(builtOn(a)))[0];
+const gunzipped = (p) => { try { return p && fs.existsSync(p) ? zlib.gunzipSync(fs.readFileSync(p)).toString('utf8') : null; } catch { return null; } };
+
 function readUser() {
   const p = userCatalogPath();
   userFile = p;
@@ -85,7 +98,8 @@ function load() {
 export async function warmCatalog() {
   const unzip = promisify(zlib.gunzip);
   const pause = () => new Promise((r) => { setTimeout(r, 4); });
-  try { const b = await unzip(fs.readFileSync(BUNDLED)); base ||= JSON.parse(b.toString('utf8')); await pause(); } catch { /* load() copes */ }
+  const read = async (p) => { try { return p && fs.existsSync(p) ? (await unzip(fs.readFileSync(p))).toString('utf8') : null; } catch { return null; } };
+  try { const texts = [await read(dailyPath()), await read(BUNDLED)]; await pause(); base ||= JSON.parse(newest(texts)); await pause(); } catch { /* load() copes */ }
   try { const b = await unzip(fs.readFileSync(BUNDLED_BL)); baseBL ||= JSON.parse(b.toString('utf8')); await pause(); } catch { /* load() copes */ }
   if (index) return;
   building ||= build();
@@ -93,9 +107,71 @@ export async function warmCatalog() {
   while (building) { if (building.next().done) building = null; else await pause(); }
 }
 
+/** Puts a fresh catalog in place a slice at a time. Lookups keep using the old one until the new one is ready. */
+async function rebuild() {
+  for (let v = -1; v !== version;) {
+    v = version;
+    const job = build();
+    while (!job.next().done) await new Promise((r) => { setTimeout(r, 4); });
+  }
+}
+
+/**
+ * Use today's catalog from now on. Returns the parts and sets to ask BrickLink about: [{ kind, no }]. Those are the
+ * new ones, and the `first` time also this year's sets, which may have come out after BrickLink's own list was made.
+ */
+export async function saveDailyCatalog(next, first = false) {
+  if (!index) await warmCatalog(); // a slice at a time, so the app doesn't stop
+  load();
+  const was = base;
+  // A list that comes in short is a broken download, not LEGO giving up on parts.
+  for (const k of ['parts', 'minifigs', 'sets', 'elements']) if (next[k].length < was[k].length * 0.95) throw new Error(`the ${k} list came in short`);
+  const p = dailyPath();
+  if (p) {
+    const gz = await promisify(zlib.gzip)(JSON.stringify(next));
+    fs.writeFileSync(`${p}.new`, gz);
+    fs.renameSync(`${p}.new`, p);
+  }
+  base = next;
+  await rebuild();
+  const fresh = []; const recent = [];
+  for (const [kind, list] of [['part', 'parts'], ['set', 'sets']]) {
+    const had = new Set(was[list].map((r) => r[0]));
+    for (const [no, , year] of next[list]) {
+      const isNew = !had.has(no);
+      if (!isNew && !(first && kind === 'set' && year >= new Date().getFullYear())) continue;
+      if (/(pr|pat|upn)\d/.test(no)) continue; // Rebrickable's own numbers for prints
+      if (load()[kind].get(no.toLowerCase())?.source === 'Rebrickable') (isNew ? fresh : recent).push({ kind, no });
+    }
+  }
+  return [...fresh, ...recent];
+}
+
+/** BrickLink's minifigure series that still get new ones, busiest first: { prefix: 'sw', last: 1554, digits: 4, theme }. */
+export function minifigSeries() {
+  const all = new Map(); const figs = load().list.minifig;
+  const recent = figs.reduce((y, e) => Math.max(y, e.year || 0), 0) - 1;
+  for (const e of figs) {
+    const m = e.source === 'BrickLink' && /^([a-z_]+)(\d+)[a-z]*$/.exec(e._no);
+    if (!m) continue;
+    const s = all.get(m[1]) || { prefix: m[1], last: 0, digits: 3, theme: null, news: 0 };
+    if (Number(m[2]) > s.last) { s.last = Number(m[2]); s.digits = m[2].length; s.theme = String(e.catalog_category || '').split(' / ')[0] || null; }
+    if (e.year >= recent) s.news++;
+    all.set(m[1], s);
+  }
+  return [...all.values()].filter((s) => s.news).sort((a, b) => b.news - a.news);
+}
+
+/** BrickLink's API gives only the last part of a category ("Star Wars Episode 1"): find the full one ("Star Wars / Star Wars Episode 1"). */
+export function fullCategory(kind, name, theme = null) {
+  if (!name || name === theme) return theme;
+  const full = load().list[kind].find((e) => e.source === 'BrickLink' && (e.catalog_category === name || e.catalog_category?.endsWith(` / ${name}`)));
+  return full ? full.catalog_category : [theme, name].filter(Boolean).join(' / ');
+}
+
 function* build() {
   if (!base) {
-    try { base = JSON.parse(zlib.gunzipSync(fs.readFileSync(BUNDLED)).toString('utf8')); } catch { base = { parts: [], minifigs: [], sets: [], elements: [], categories: {}, themes: {}, colors: [] }; }
+    try { base = JSON.parse(newest([gunzipped(dailyPath()), gunzipped(BUNDLED)])); } catch { base = { parts: [], minifigs: [], sets: [], elements: [], categories: {}, themes: {}, colors: [] }; }
   }
   if (!baseBL) {
     try { baseBL = JSON.parse(zlib.gunzipSync(fs.readFileSync(BUNDLED_BL)).toString('utf8')); } catch { baseBL = {}; }
@@ -138,7 +214,7 @@ function* build() {
     if (++n % SLICE === 0) yield;
     if (!idx.alias.has(no.toLowerCase())) add('part', { kind: 'part', item_no: no, name, catalog_category: cat(c), source: 'Rebrickable' });
   }
-  for (const [no, name, pcs] of base.minifigs) {
+  for (const [no, name, pcs] of baseBL.minifig?.length ? [] : base.minifigs) {
     if (++n % SLICE === 0) yield;
     add('minifig', { kind: 'minifig', item_no: no, name, pieces: pcs, source: 'Rebrickable' });
   }
@@ -240,10 +316,9 @@ export function catalogSearch(q, { kind = 'any', limit = 24 } = {}) {
         s = 200 - Math.min(150, e._n.length / 2);
         if (e._n.startsWith(words[0])) s += 25;
         if (words.every((w) => new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(e._n))) s += 40;
-        if (e.source === 'BrickLink') s += 5;
         if (k === 'part' && /sticker|^duplo|^\d+ pattern/i.test(e.name)) s -= 60;
       }
-      if (s > 0) scored.push([s, e]);
+      if (s > 0) scored.push([e.source === 'BrickLink' ? s + 400 : s, e]); // BrickLink's own before anything else
     }
   }
   scored.sort((a, b) => b[0] - a[0]);
@@ -269,7 +344,7 @@ export function catalogStats() {
     source: base?.source || null,
     parts: idx.list.part.length, minifigs: idx.list.minifig.length, sets: idx.list.set.length, elements: idx.element.size,
     bricklink_builtin: baseBL?.built ? { built: baseBL.built, parts: baseBL.part?.length || 0, minifigs: baseBL.minifig?.length || 0, sets: baseBL.set?.length || 0 } : null,
-    bricklink: u ? { imported: u.imported, parts: Object.keys(u.part || {}).length, minifigs: Object.keys(u.minifig || {}).length, sets: Object.keys(u.set || {}).length } : null,
+    bricklink: u?.files || Object.keys(u?.part || {}).length > 5000 ? { imported: u.imported, parts: Object.keys(u.part || {}).length, minifigs: Object.keys(u.minifig || {}).length, sets: Object.keys(u.set || {}).length } : null,
   };
 }
 
@@ -348,8 +423,9 @@ export function importBrickLink(files) {
     added[kind] = (added[kind] || 0) + f.rows.length;
   }
   user.imported = new Date().toISOString().slice(0, 10);
+  user.files = true;
   fs.writeFileSync(p, JSON.stringify(user));
-  index = null; building = null;
+  index = null; building = null; version++;
   return { added, stats: catalogStats() };
 }
 
@@ -360,16 +436,29 @@ export function rememberBrickLink(kind, no, name, category, year) {
   if (!p) return;
   const user = readUser() || { part: {}, minifig: {}, set: {}, categories: {} };
   user[kind] ||= {};
+  name = decode(name);
   if (user[kind][no]?.[0] === name) return;
   user[kind][no] = [name, category || null, year || null];
   user.imported ||= new Date().toISOString().slice(0, 10);
   fs.writeFileSync(p, JSON.stringify(user));
-  index = null; building = null;
+  index = null; building = null; version++;
+}
+
+/** The same for many at once, without stopping the app while the catalog is put together again. */
+export async function rememberBrickLinkAll(rows) {
+  const p = userCatalogPath();
+  if (!p || !rows.length) return;
+  const user = readUser() || { part: {}, minifig: {}, set: {}, categories: {} };
+  for (const r of rows) (user[r.kind] ||= {})[r.no] = [decode(r.name), r.category || null, r.year || null];
+  user.imported ||= new Date().toISOString().slice(0, 10);
+  fs.writeFileSync(p, JSON.stringify(user));
+  version++;
+  await rebuild();
 }
 
 export function clearBrickLink() {
   const p = userCatalogPath();
   if (p && fs.existsSync(p)) fs.unlinkSync(p);
-  index = null; building = null;
+  index = null; building = null; version++;
   return catalogStats();
 }

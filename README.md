@@ -92,11 +92,15 @@ Every key is optional. Without any keys, scanning, storage and organizing still 
 
 BrickVault ships with a full catalog of parts, minifigs and sets, plus LEGO element ids (the 6 or 7 digit number on LEGO bags and in instruction part lists, which tells you the part and the color). On the **Add pieces** page, type a number (`3001`, `75192`, `4211398`) or words (`plate 1x2`, `minifig head smile`) and it's found offline. The catalog comes from [Rebrickable's free downloads](https://rebrickable.com/downloads/), which use BrickLink's numbers for most parts, and each build of the app refreshes it (`npm run catalog`).
 
+**It updates itself once a day** while the app is open (`src/dailycatalog.js`). Rebrickable's daily lists tell the app which part and set numbers are new. With BrickLink connected, the app asks BrickLink about each one and keeps BrickLink's name, category and year. New minifigures come from BrickLink only: it numbers each series in order, so the app asks for the next numbers. This uses at most 500 of the day's BrickLink lookups. BrickLink's own numbers for new printed parts, and the first figure of a brand-new series, can't be worked out this way: those come in when you look one up, add BrickLink's files, or get a new version of the app.
+
+Rebrickable gives many parts numbers of its own that BrickLink doesn't use. BrickLink's come first in every search, anything only Rebrickable has is marked **Not in BrickLink's list**, and Rebrickable's minifigure numbers are left out. **Update now** is in **Settings › Advanced**.
+
 BrickLink's own catalog is built in too, from BrickLink's Catalog Download files, so BrickLink's exact numbers (like `sw0002` for minifigs and `3626cpb0300` for printed heads) are found first, with their theme and year. To use a newer copy than the one in the app: sign in on bricklink.com, open [Catalog Download](https://www.bricklink.com/catalogDownload.asp), download Parts, Minifigures and Sets as a **Tab-Delimited File** with **Include Year** ticked (XML works too), and add the files in **Settings › Advanced**.
 
 To update the built-in copy for a new version of the app: `node scripts/build-bricklink.mjs Parts.txt Minifigures.txt Sets.txt`.
 
-With BrickLink keys (below), the app also uses BrickLink's API: **Get colors from BrickLink** in Settings › Advanced loads BrickLink's full, current color list, every lookup is saved to your BrickLink catalog, and Add pieces shows the colors each part was actually made in.
+With BrickLink keys (below), the app also uses BrickLink's API: BrickLink's full color list is loaded once a day, every lookup is saved to your BrickLink catalog, and Add pieces shows the colors each part was actually made in.
 
 ### Colors
 
@@ -192,7 +196,7 @@ Code layout:
 - `electron/main.js` is the Mac app window.
 - `src/server.js` handles the app's internal requests.
 - `src/organizer.js` is the sorting engine.
-- `src/partsdb.js` is the built-in parts catalog and the BrickLink catalog import. `scripts/build-catalog.mjs` rebuilds `assets/catalog/catalog.json.gz`.
+- `src/partsdb.js` is the built-in parts catalog and the BrickLink catalog import. `scripts/build-catalog.mjs` rebuilds `assets/catalog/catalog.json.gz`, and `src/dailycatalog.js` updates it once a day in the app.
 - `src/integrations.js` talks to Brickognize and BrickLink.
 - `src/store.js` runs the BrickLink store (pricing and sync), `src/orders.js` the orders, and `src/autosync.js` the automatic sync.
 - `electron/updater.js` checks GitHub Releases and updates the app.

@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { getSetting, setSetting } from './db.js';
 import { inferCategory, colorById } from './catalog.js';
 
-const UA = 'BrickVault/1.0 (desktop collection manager)';
+export const UA = 'BrickVault/1.0 (desktop collection manager)';
 
 export class ApiError extends Error {
   constructor(service, message, status) { super(`${service}: ${message}`); this.service = service; this.status = status; }
@@ -167,6 +167,14 @@ const blNo = (kind, no) => (kind === 'set' ? withSetSuffix(no) : no);
 export async function bricklinkItem(kind, itemNo) {
   const d = (await bl(`/items/${blType(kind)}/${encodeURIComponent(blNo(kind, itemNo))}`)) || {};
   return { kind, item_no: itemNo, name: d.name, year: d.year_released, image_url: d.image_url ? 'https:' + d.image_url.replace(/^https?:/, '') : bricklinkImage(kind, itemNo), category_id: d.category_id };
+}
+
+/** The same, or null when BrickLink has nothing under that number. */
+export async function bricklinkItemOrNull(kind, itemNo) {
+  try { const d = await bricklinkItem(kind, itemNo); return d.name ? d : null; } catch (e) {
+    if (e.status === 404 || e.status === 400) return null;
+    throw e;
+  }
 }
 
 export async function bricklinkPriceGuide(kind, itemNo, colorId) {

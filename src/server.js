@@ -18,6 +18,7 @@ import { SHEETS, stickerList, stickersPdf, renameToNumbers } from './stickers.js
 import * as orders from './orders.js';
 import * as store from './store.js';
 import * as autosync from './autosync.js';
+import * as dailycatalog from './dailycatalog.js';
 import { cachedImage, savePhoto, photoFile, removePhoto, readPhoto } from './images.js';
 import { rememberBrickLink, colorsFor, catalogFind, catalogResolve, catalogSearch, catalogStats, importBrickLink, clearBrickLink, warmCatalog } from './partsdb.js';
 import { chat, resetChat, analyzePhoto, designStorage, previewPlan } from './claude.js';
@@ -301,7 +302,7 @@ export function createApp({ token = null } = {}) {
     const r = catalogResolve(String(req.query.q || ''), String(req.query.kind || 'any'));
     res.json(r ? { ...r, image_url: r.image_url || api.bricklinkImage(r.kind, r.item_no, r.color_id) } : null);
   });
-  app.get('/api/catalog', (req, res) => res.json(catalogStats()));
+  app.get('/api/catalog', (req, res) => res.json({ ...catalogStats(), daily: dailycatalog.catalogUpdate() }));
   // Files from BrickLink's Catalog Download page: [{ name, text, kind? }].
   app.post('/api/catalog/bricklink', (req, res) => {
     const files = Array.isArray(req.body?.files) ? req.body.files : [];
@@ -339,15 +340,8 @@ export function createApp({ token = null } = {}) {
   });
   app.delete('/api/items/:id/photo', (req, res) => { removePhoto(req.params.id); res.json({ ok: true }); });
 
-  // ---------- BrickLink catalog through the API ----------
-  // The full BrickLink color list (needs BrickLink keys); stored so it works offline afterwards.
-  app.post('/api/catalog/bricklink/sync', ah(async (req, res) => {
-    const [colors, categories] = await Promise.all([api.bricklinkColors(), api.bricklinkCategories()]);
-    setSetting('bricklink_colors', colors);
-    setSetting('bricklink_categories', categories);
-    logActivity('catalog', `Got ${colors.length} colors and ${Object.keys(categories).length} categories from BrickLink`);
-    res.json({ colors: colors.length, categories: Object.keys(categories).length });
-  }));
+  // Happens by itself once a day (see dailycatalog.js); this is the button.
+  app.post('/api/catalog/update', ah(async (req, res) => res.json(await dailycatalog.updateCatalog())));
   // Which colors a part comes in: BrickLink when keys are set, else the built-in catalog.
   // Of several versions of a minifig or set, how many lots of each are for sale: the usual one has the most.
   app.get('/api/catalog/listed', ah(async (req, res) => {
@@ -875,12 +869,13 @@ export async function startServer({ port = Number(process.env.PORT) || 4321, hos
     const server = app.listen(port, host, (err) => {
       if (err) return reject(err);
       const p = server.address().port;
-      // While the app is open: prices once a day, and BrickLink kept in step (see autosync.js).
+      // While the app is open: prices and the list of pieces once a day, and BrickLink kept in step (see autosync.js).
       const daily = () => store.dailyRun(() => orders.syncBrickLink()).catch((e) => logActivity('store', `Daily store update stopped: ${e.message}`));
       const sync = () => autosync.tick().catch((e) => logActivity('store', `BrickLink sync stopped: ${e.message}`));
       const pay = () => paypal.paypalDaily().catch((e) => logActivity('paypal', `PayPal check stopped: ${e.message}`));
+      const pieces = () => dailycatalog.tick().catch((e) => logActivity('catalog', `Pieces and minifigures didn’t update: ${e.message}`));
       const backup = () => { try { files.dailyBackup(); } catch (e) { logActivity('backup', `Daily backup failed: ${e.message}`); } };
-      const timers = scheduler ? [setTimeout(sync, 5 * 1000), setInterval(sync, 60 * 1000), setTimeout(daily, 90 * 1000), setInterval(daily, 30 * 60 * 1000), setTimeout(pay, 120 * 1000), setInterval(pay, 60 * 60 * 1000), setTimeout(backup, 3000), setInterval(backup, 60 * 60 * 1000)] : [];
+      const timers = scheduler ? [setTimeout(sync, 5 * 1000), setInterval(sync, 60 * 1000), setTimeout(daily, 90 * 1000), setInterval(daily, 30 * 60 * 1000), setTimeout(pay, 120 * 1000), setInterval(pay, 60 * 60 * 1000), setTimeout(pieces, 3 * 60 * 1000), setInterval(pieces, 10 * 60 * 1000), setTimeout(backup, 3000), setInterval(backup, 60 * 60 * 1000)] : [];
       if (scheduler) timers.push(setTimeout(() => warmCatalog().catch(() => {}), 300));
       for (const t of timers) t.unref?.();
       resolve({ server, port: p, url: `http://${host}:${p}`, close: () => { for (const t of timers) clearTimeout(t); flush(); server.close(); } });

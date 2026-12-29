@@ -2,6 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import zlib from 'node:zlib';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +21,8 @@ let ordersDown = false;
 const colorCount = {};
 let dropNextCreate = false;
 let rejectNumericQty = false;
+const blItems = {}; const asked = []; // BrickLink's own items, and the numbers the app asked about
+let lists = {}; let cdn; // Rebrickable's daily files
 const setMarket = (type, no, color, cond, guide, prices) => { market[[type, no, color, cond, guide].join('/')] = prices; };
 
 function guide(type, no, color, cond, kind) {
@@ -52,6 +55,9 @@ before(async () => {
         const color = u.searchParams.get('color_id');
         return ok(guide(m[1], decodeURIComponent(m[2]), color == null ? -1 : Number(color), u.searchParams.get('new_or_used'), u.searchParams.get('guide_type')));
       }
+      if (p === '/colors') return ok([{ color_id: 11, color_name: 'Black', color_code: '212121', color_type: 'Solid' }]);
+      if (p === '/categories') return ok([{ category_id: 65, category_name: 'Star Wars Episode 1' }, { category_id: 5, category_name: 'Brick' }]);
+      if ((m = /^\/items\/([A-Z]+)\/([^/]+)$/.exec(p))) { asked.push(m[2]); return blItems[m[2]] ? ok({ no: m[2], ...blItems[m[2]] }) : bad(404, 'RESOURCE_NOT_FOUND'); }
       if (p === '/orders') return ordersDown ? bad(500, 'INTERNAL_SERVER_ERROR') : ok(u.searchParams.get('direction') === 'in' ? blOrders : []);
       if ((m = /^\/orders\/(\d+)$/.exec(p))) return ok(blOrders.find((o) => o.order_id === Number(m[1])));
       if ((m = /^\/orders\/(\d+)\/items$/.exec(p))) return ok([blOrders.find((o) => o.order_id === Number(m[1])).lines]);
@@ -82,6 +88,12 @@ before(async () => {
   }).listen(0);
   await new Promise((r) => bl.once('listening', r));
   process.env.BRICKLINK_API_BASE = `http://127.0.0.1:${bl.address().port}/api/store/v1`;
+  cdn = http.createServer((req, res) => {
+    const text = lists[/([a-z_]+)\.csv\.gz$/.exec(req.url)?.[1]];
+    res.writeHead(text ? 200 : 503); res.end(text ? zlib.gzipSync(text) : '');
+  }).listen(0);
+  await new Promise((r) => cdn.once('listening', r));
+  process.env.REBRICKABLE_CDN = `http://127.0.0.1:${cdn.address().port}`;
   process.env.BRICKVAULT_NO_SCHEDULER = '1';
   const { startServer } = await import('../src/server.js');
   dbm = await import('../src/db.js');
@@ -91,7 +103,7 @@ before(async () => {
   await call('/storage/bulk', 'POST', { name: 'Shop', rows: 2, cols: 4 });
 });
 
-after(() => { close?.(); bl?.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+after(() => { close?.(); bl?.close(); cdn?.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
 
 const call = async (p, method = 'GET', body) => {
   const r = await fetch(base + p, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
@@ -376,4 +388,54 @@ test('a message for each condition goes on the lot, and inventory filters', asyn
   assert.ok((await ids('sale=1&condition=good')).includes(good.id));
   assert.ok(!(await ids('sale=0')).includes(good.id));
   assert.equal((await ids('kind=set')).length, 0);
+});
+
+test('the list of pieces and minifigures updates itself, in BrickLink’s words', async () => {
+  const shipped = JSON.parse(zlib.gunzipSync(fs.readFileSync(new URL('../assets/catalog/catalog.json.gz', import.meta.url))));
+  const csv = (head, rows) => [head, ...rows.map((r) => r.map((v) => (/[",\n]/.test(String(v ?? '')) ? `"${String(v).replaceAll('"', '""')}"` : v ?? '')).join(','))].join('\n') + '\n';
+  const full = {
+    part_categories: csv('id,name', Object.entries(shipped.categories)),
+    themes: csv('id,name,parent_id', Object.entries(shipped.themes).map(([id, [name, parent]]) => [id, name, parent])),
+    colors: csv('id,name,rgb,is_trans', shipped.colors.map(([id, name, rgb, t]) => [id, name, rgb, t ? 'True' : 'False'])),
+    parts: csv('part_num,name,part_cat_id,part_material', [...shipped.parts, ['zz99901', 'Wrong name, "from" Rebrickable', 11], ['zz99902', 'Only Rebrickable has it', 11], ['zz99901pr0001', 'A print', 11]]),
+    minifigs: csv('fig_num,name,num_parts', shipped.minifigs),
+    sets: csv('set_num,name,year,theme_id,num_parts', shipped.sets),
+    elements: csv('element_id,part_num,color_id', shipped.elements),
+  };
+  const { minifigSeries } = await import('../src/partsdb.js');
+  const sw = minifigSeries().find((s) => s.prefix === 'sw');
+  const fig = (n) => 'sw' + String(sw.last + n).padStart(sw.digits, '0');
+  const total = (await call('/catalog')).parts;
+
+  // A download that breaks off changes nothing.
+  lists = { ...full, parts: full.parts.slice(0, 50000) };
+  let r = await call('/catalog/update', 'POST', {});
+  assert.match(r.error, /parts list came in short/);
+  assert.equal((await call('/catalog')).parts, total);
+
+  lists = full; asked.length = 0;
+  blItems[fig(1)] = { name: 'Battle Droid &#40;New&#41;', category_id: 65, year_released: 2026 };
+  blItems[fig(3)] = { name: 'Clone Trooper', category_id: 65, year_released: 2026 }; // a number is skipped in between
+  blItems.zz99901 = { name: 'The right name', category_id: 5, year_released: 2026 };
+  r = await call('/catalog/update', 'POST', {});
+  assert.equal(r.error, null);
+  assert.ok(r.lists && r.bricklink);
+  assert.ok(r.news.includes('2 new minifigures'), r.news.join());
+  const droid = await call(`/catalog/resolve?q=${fig(1)}`);
+  assert.equal(droid.name, 'Battle Droid (New)');
+  assert.equal(droid.theme, 'Star Wars');
+  assert.equal((await call(`/catalog/resolve?q=${fig(3)}`)).name, 'Clone Trooper');
+  assert.ok(asked.length <= 500, `${asked.length} lookups`);
+  assert.ok(!asked.includes('zz99901pr0001'), 'Rebrickable’s own print numbers aren’t worth asking about');
+
+  assert.ok(asked.includes('zz99902'), 'new parts are asked about right away');
+  const right = await call('/catalog/resolve?q=zz99901&kind=part');
+  assert.deepEqual([right.name, right.source], ['The right name', 'BrickLink']);
+  assert.equal((await call('/catalog/resolve?q=zz99902&kind=part')).source, 'Rebrickable', 'marked as not on BrickLink');
+
+  // BrickLink's pieces come first, and Rebrickable's own minifigure numbers never show.
+  const found = await call('/search?limit=200&q=' + encodeURIComponent('minifig head'));
+  const firstOther = found.findIndex((x) => x.source !== 'BrickLink');
+  assert.ok(firstOther === -1 || found.slice(firstOther).every((x) => x.source !== 'BrickLink'));
+  assert.ok(!(await call('/search?limit=200&kind=minifig&q=fig-0')).length);
 });

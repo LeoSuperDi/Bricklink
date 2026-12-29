@@ -492,6 +492,7 @@ function setMatch(e, c) {
     kind: c.kind || 'part', item_no: c.item_no, name: c.name, image_url: c.image_url, category: (c.kind || 'part') === 'part' ? c.category : undefined, theme: c.theme };
   for (const k of ['color_id', 'color_name', 'damaged', 'damage_severity', 'damage_tags', 'damage_notes']) if ((c[k] ?? old[k]) !== undefined) e.item[k] = c[k] ?? old[k];
   if (e.item.kind !== 'part') { delete e.item.color_id; delete e.item.color_name; }
+  e.offList = c.source === 'Rebrickable';
   e.error = null;
 }
 // BrickLink's picture in the color you picked; otherwise the one the match came with.
@@ -502,8 +503,10 @@ const inColor = (it) => {
   return `https://img.bricklink.com/ItemImage/${folder}/${it.kind === 'part' ? it.color_id ?? 0 : 0}/${encodeURIComponent(no)}.png`;
 };
 
+const notOnBrickLink = () => h('span', { class: 'chip warn', title: 'This number comes from Rebrickable. BrickLink may use a different one, or not have it yet.' }, 'Not in BrickLink’s list');
 function candCard(c, on, pick, usual) {
   return h('button', { type: 'button', class: 'cand' + (on ? ' on' : '') + (usual ? ' usual' : ''), onclick: pick }, usual ? h('span', { class: 'chip most' }, 'Most listed') : null, img(c.image_url, ''), h('div', { class: 'no' }, c.item_no), h('div', { class: 'nm' }, c.name),
+    c.source === 'Rebrickable' ? notOnBrickLink() : null,
     c.score != null ? h('div', { class: 'conf' }, h('b', {}, `${Math.round(c.score * 100)}%`), ' match', c.lots != null ? `, ${plural(c.lots, 'listing')}` : '') : null);
 }
 // Several versions of one minifig can look the same in a photo. The one most sellers list gets marked.
@@ -540,7 +543,7 @@ function drawRow(e) {
       h('div', { class: 'tray-pics' }, e.preview ? h('img', { class: 'shot', src: e.preview, alt: 'Your photo', onerror: (ev) => ev.target.remove() }) : null, it ? img(inColor(it), 'thumb') : null),
       h('div', { class: 'tray-name' },
         e.looking ? spinner(e.looking) : it ? [h('div', { class: 'itemno' }, it.name || it.item_no),
-          h('div', { class: 'sub2' }, `${kindLabel[it.kind] || 'Other'} ${it.item_no}`, it.damaged ? [' ', h('span', { class: 'chip dmg' }, 'Damaged')] : null)]
+          h('div', { class: 'sub2' }, `${kindLabel[it.kind] || 'Other'} ${it.item_no}`, it.damaged ? [' ', h('span', { class: 'chip dmg' }, 'Damaged')] : null, e.offList ? [' ', notOnBrickLink()] : null)]
           : [h('div', { class: 'itemno' }, 'No match'), h('div', { class: 'sub2' }, e.error || 'Try another photo, or type its number.')],
         it && !e.looking && e.usual && e.matches.some((c) => c.item_no === it.item_no) ? (it.item_no === e.usual ? h('span', { class: 'chip most' }, 'Most listed version')
           : h('button', { type: 'button', class: 'chip most', onclick: () => { if (e.panel !== 'match') openPanel(e, 'match'); } }, `Most sellers list ${e.usual} instead`)) : null,
@@ -2222,21 +2225,21 @@ views.settings = async (root, params) => {
     } });
     const bl = c.bricklink;
     catBox.replaceChildren(
-      note(`Built into the app: ${num(c.parts)} parts, ${num(c.minifigs)} minifigs, ${num(c.sets)} sets and ${num(c.elements)} LEGO element ids. Typing a number or a name on the Add pieces page looks it up here, with no key and no internet.`),
-      h('p', { class: 'small muted', style: { margin: 0 } }, c.bricklink_builtin
-        ? `From BrickLink’s catalog (${c.bricklink_builtin.built}): ${[['parts', 'parts'], ['minifigs', 'minifigs'], ['sets', 'sets']].filter(([k]) => c.bricklink_builtin[k]).map(([k, w]) => `${num(c.bricklink_builtin[k])} ${w}`).join(', ')}, with BrickLink’s exact numbers. The rest, and the element ids, come from Rebrickable${c.built ? ` (${c.built})` : ''}.`
-        : `Catalog from ${c.source || 'Rebrickable'}${c.built ? `, ${c.built}` : ''}. It uses BrickLink’s numbers for most parts. Each new version of the app brings the latest one.`),
+      h('div', { class: 'row', style: { justifyContent: 'space-between', flexWrap: 'nowrap' } },
+        h('div', {}, h('b', {}, c.daily.lists || c.daily.bricklink ? `Updated ${ago([c.daily.lists, c.daily.bricklink].filter(Boolean).sort().at(-1))}` : 'Not updated yet'),
+          note('New pieces, minifigures and sets come in by themselves once a day while the app is open.')),
+        h('button', { class: 'btn', disabled: c.daily.running, onclick: async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Updating'; try { const r = await api('/catalog/update', { method: 'POST' }); await loadMeta(); toast(r.error || (r.news.length ? `Added ${r.news.join(', ')}.` : 'You have the latest. Nothing new today.'), !!r.error); } catch (er) { fail(er); } renderCatalog().catch(fail); } }, c.daily.running ? 'Updating' : 'Update now')),
+      ...(c.daily.error ? [h('p', { class: 'small', style: { margin: 0, background: 'var(--red-soft)' } }, c.daily.error)] : []),
+      note(meta.keys.bricklink ? 'Names and numbers come from BrickLink. Anything BrickLink doesn’t have is marked “Not in BrickLink’s list”.' : 'Connect BrickLink to get its new minifigures. Until then only new pieces and sets come in, from Rebrickable, marked “Not in BrickLink’s list”.'),
+      note(`In the list now: ${num(c.parts)} parts, ${num(c.minifigs)} minifigures, ${num(c.sets)} sets and ${num(c.elements)} LEGO element ids. You can look them up with no internet.`),
       h('div', { class: 'callout col', style: { gap: '8px' } },
-        h('b', {}, bl ? `Your BrickLink files are added (${bl.imported})` : c.bricklink_builtin ? 'Use a newer BrickLink catalog' : 'Add BrickLink’s own catalog'),
+        h('b', {}, bl ? `Your BrickLink files are added (${bl.imported})` : c.bricklink_builtin ? 'Add BrickLink’s files yourself' : 'Add BrickLink’s own catalog'),
         bl ? note(`${num(bl.parts)} parts, ${num(bl.minifigs)} minifigs and ${num(bl.sets)} sets from your files. These come first in lookups. Anything you look up through the BrickLink API is added here too.`)
-          : note(c.bricklink_builtin ? 'BrickLink adds new items every week. For the latest: sign in on bricklink.com, open ' : 'For BrickLink’s exact numbers, like sw0001a for minifigs and 3626cpb0300 for printed heads: sign in on bricklink.com, open ',
+          : note(c.bricklink_builtin ? 'You don’t need to, but this brings everything from BrickLink at once: sign in on bricklink.com, open ' : 'For BrickLink’s exact numbers, like sw0001a for minifigs and 3626cpb0300 for printed heads: sign in on bricklink.com, open ',
             link('https://www.bricklink.com/catalogDownload.asp', 'Catalog Download'), ', and download Parts, Minifigures and Sets as a Tab-Delimited File with Include Year ticked. Then add the files here.'),
         h('div', { class: 'row' },
           h('label', { class: 'btn sm' }, bl ? 'Add newer files' : 'Add BrickLink files', fileIn),
-          bl ? h('button', { class: 'btn ghost sm', onclick: async () => { await api('/catalog/bricklink', { method: 'DELETE' }); toast('BrickLink’s catalog removed. The built-in catalog is still there.'); renderCatalog(); } }, 'Remove') : null)),
-      h('div', { class: 'row', style: { justifyContent: 'space-between' } },
-        note(`${num(meta.colors.length)} BrickLink colors.${meta.keys.bricklink ? '' : ' Once BrickLink is connected, get BrickLink’s full, current list.'}`),
-        meta.keys.bricklink ? h('button', { class: 'btn sm', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { const r = await api('/catalog/bricklink/sync', { method: 'POST' }); await loadMeta(); toast(`Got ${r.colors} colors and ${r.categories} categories from BrickLink.`); renderCatalog(); } catch (er) { fail(er); } b.disabled = false; } }, 'Get colors from BrickLink') : null));
+          bl ? h('button', { class: 'btn ghost sm', onclick: async () => { await api('/catalog/bricklink', { method: 'DELETE' }); toast('BrickLink’s catalog removed. The built-in catalog is still there.'); renderCatalog(); } }, 'Remove') : null)));
   }
 
   const check = (on, label, set) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: on, onchange: (e) => set(e.target.checked) }), label);

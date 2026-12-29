@@ -3,6 +3,7 @@ import { app, BrowserWindow, Menu, shell, safeStorage, session, dialog } from 'e
 import crypto from 'node:crypto';
 import { startServer } from '../src/server.js';
 import { askForCode } from '../src/unlock.js';
+import { short } from '../src/version.js';
 import { checkForUpdates, startUpdateChecks } from './updater.js';
 
 let mainWindow = null;
@@ -60,6 +61,7 @@ function createWindow() {
 }
 
 function buildMenu() {
+  app.setAboutPanelOptions({ applicationVersion: short(app.getVersion()), version: '' });
   const isMac = process.platform === 'darwin';
   const template = [
     ...(isMac ? [{

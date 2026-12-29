@@ -8,20 +8,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
+import { newer, short } from '../src/version.js';
 
 const run = promisify(execFile);
 const REPO = 'LeoSuperDi/Bricklink';
 const RELEASES = `https://github.com/${REPO}/releases`;
 let busy = false;
-
-export function newer(a, b) {
-  const pa = String(a).replace(/^v/, '').split('.').map(Number);
-  const pb = String(b).replace(/^v/, '').split('.').map(Number);
-  for (let i = 0; i < 3; i++) {
-    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
-  }
-  return false;
-}
 
 async function latestRelease() {
   const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
@@ -51,7 +43,7 @@ export async function checkForUpdates({ manual = false } = {}) {
   try {
     const rel = await latestRelease();
     const latest = String(rel.tag_name || '').replace(/^v/, '');
-    const current = app.getVersion();
+    const current = short(app.getVersion());
     if (!latest || !newer(latest, current)) {
       if (manual) await ask({ message: 'BrickVault is up to date.', detail: `You have version ${current}.` });
       return;
